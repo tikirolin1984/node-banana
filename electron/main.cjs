@@ -22,14 +22,14 @@ let root = path.resolve(__dirname, '..');
 let runtime, backend, window, credentialStore, recoveryStore, diagnostics, updates;
 let quitting = false, rendererCrashed = false, starting, sessionTrace;
 const dev = !app.isPackaged && process.argv.includes('--dev');
-const port = Number(process.env.NODE_BANANA_ELECTRON_PORT || 47831);
+const port = Number(process.env.NODE_BANANA_ELECTRON_PORT || 47832);
 const origin = `http://127.0.0.1:${port}`;
 const token = randomBytes(32).toString('hex');
 const redactor = createRedactor();
 redactor.add([token]);
 
 app.setName('Node Banana');
-app.setPath('userData', process.env.NODE_BANANA_ELECTRON_USER_DATA || path.join(app.getPath('appData'), 'Node Banana'));
+app.setPath('userData', process.env.NODE_BANANA_ELECTRON_USER_DATA || path.join(app.getPath('appData'), 'Node Banana Custom'));
 // Test profiles must not pollute the normal application's diagnostics.
 app.setAppLogsPath(process.env.NODE_BANANA_ELECTRON_USER_DATA ? path.join(app.getPath('userData'), 'logs') : undefined);
 function validCaller(event) {
@@ -70,7 +70,7 @@ function createUpdater() {
     // always finds the next version and "installs" it with a dialog.
     const updater = createPreviewUpdater({ currentVersion: app.getVersion(), fail: preview === 'fail',
       onInstall: version => void message({ type: 'info', title: 'Node Banana', message: `Preview update: Node Banana would restart into ${version} now.` }) });
-    return createUpdates({ updater, userData: app.getPath('userData'), currentVersion: app.getVersion(), releasesUrl: 'https://github.com/shrimbly/node-banana/releases', log, onChange: updateChanged });
+    return createUpdates({ updater, userData: app.getPath('userData'), currentVersion: app.getVersion(), releasesUrl: 'https://github.com/tikirolin1984/node-banana/releases', log, onChange: updateChanged });
   }
   if (!app.isPackaged) return createUnsupportedUpdates(app.getVersion());
   try {

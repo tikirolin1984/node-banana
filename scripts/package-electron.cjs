@@ -30,7 +30,7 @@ const run = (command, args, cwd, env) => new Promise((resolve, reject) => {
 // none of these exclusions apply on Windows.
 const filter = source => !/(^|\/)(\.env[^/]*|\.DS_Store|__tests__|__fixtures__|__mocks__|fixtures|tests?|coverage)(\/|$)|\.(test|spec)\.[^/]+$/.test(source.split(path.sep).join('/'));
 /** The release the packaged app checks for updates against; also where --publish uploads. */
-const GITHUB_RELEASES = { provider: 'github', owner: 'shrimbly', repo: 'node-banana', releaseType: 'draft' };
+const GITHUB_RELEASES = { provider: 'github', owner: 'tikirolin1984', repo: 'node-banana', releaseType: 'draft' };
 const notarizationConfigured = () =>
   (process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER) ||
   (process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID) ||
@@ -109,7 +109,7 @@ async function main() {
     // Every nested binary (helpers, the agent CLIs, native modules) inherits these.
     const entitlements = path.join(app, 'electron/entitlements.mac.plist');
     await build({ projectDir: app, publish: publish ? 'always' : 'never', config: {
-      appId: 'com.nodebanana.desktop', productName: 'Node Banana', electronVersion: require('electron/package.json').version,
+      appId: 'com.tikimilf.nodebanana.custom', productName: 'Node Banana', electronVersion: require('electron/package.json').version,
       directories: { output }, files: ['package.json', 'electron/**/*.cjs'],
       // Written into the app as app-update.yml, which the updater reads whether
       // or not this build is published.
