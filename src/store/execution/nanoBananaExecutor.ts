@@ -14,12 +14,14 @@ import type {
   SelectedModel,
 } from "@/types";
 import { isOpenAIGptImage } from "@/lib/providers/openaiImages";
+import { imageCountCapability, planImageRequests, withImageCount } from "@/lib/providers/imageCount";
 import { isNanoBanana3, nb3PromptOptional, nb3TaskOf } from "@/lib/providers/nanoBanana3";
 import { calculateGenerationCost } from "@/utils/costCalculator";
 import { buildGenerateHeaders } from "@/store/utils/buildApiHeaders";
 import { GenerationStillRunningError } from "./pollTaskCompletion";
 import { pendingTaskFrom, waitForPendingTask } from "./pendingTask";
 import { runWithFallback } from "./runWithFallback";
+import { mergeOutcomes, runRequests } from "./imageFanout";
 import type { GenerationRequest, NodeExecutionContext } from "./types";
 import { MissingInputError } from "./missingInput";
 import { MAX_GENERATED_IMAGES, extraImageOutputIndex } from "@/components/nodes/ui/imageSockets";
@@ -112,6 +114,7 @@ export async function executeNanoBanana(
     error: null,
     // A new run lets go of any request an earlier one left to pick up
     pendingTask: undefined,
+    runNote: undefined,
   });
 
   // Inner runOnce: performs the actual fetch/process/history work for a given model.
@@ -126,6 +129,19 @@ export async function executeNanoBanana(
     const sanitizedDynamicInputs = { ...dynamicInputs };
     delete sanitizedDynamicInputs.prompt;
 
+    // "Images per run": the model's own count setting (one request) or several
+    // requests at once, decided by the capability table. Only the primary
+    // model's schema is known, so a fallback model is judged by its provider.
+    const isPrimary = modelToUse === primaryModel;
+    const baseParameters = parametersOverride ?? nodeData.parameters;
+    const capability = imageCountCapability({
+      provider,
+      modelId: modelToUse.modelId,
+      parameters: baseParameters,
+      countParam: isPrimary ? nodeData.imageCountParam : null,
+    });
+    const plan = planImageRequests(capability, nodeData.imagesPerRun);
+
     const requestPayload = {
       images,
       prompt: finalPrompt,
@@ -135,7 +151,7 @@ export async function executeNanoBanana(
       useGoogleSearch: (parametersOverride?.useGoogleSearch as boolean) ?? nodeData.useGoogleSearch,
       useImageSearch: (parametersOverride?.useImageSearch as boolean) ?? nodeData.useImageSearch,
       selectedModel: modelToUse,
-      parameters: parametersOverride ?? nodeData.parameters,
+      parameters: plan.length === 1 ? withImageCount(baseParameters, capability, plan[0]) : baseParameters,
       dynamicInputs: sanitizedDynamicInputs,
     };
 
@@ -147,11 +163,12 @@ export async function executeNanoBanana(
       throw new Error(errorMsg);
     }
 
-    try {
+    /** One request to /api/generate, polled to its answer when the provider takes long. */
+    const requestOnce = async (payload: typeof requestPayload, mayPoll: boolean): Promise<GenerateResponse> => {
       const response = await fetch("/api/generate", {
         method: "POST",
         headers,
-        body: JSON.stringify(requestPayload),
+        body: JSON.stringify(payload),
         ...(signal ? { signal } : {}),
       });
 
@@ -164,30 +181,44 @@ export async function executeNanoBanana(
         } catch {
           if (errorText) errorMessage += ` - ${errorText.substring(0, 200)}`;
         }
-
-        updateNodeData(node.id, {
-          status: "error",
-          error: errorMessage,
-        });
         throw new Error(errorMessage);
       }
 
-      let result = await response.json();
+      let result: GenerateResponse = await response.json();
 
-      // A long-running request (Kie, Comfy Router): poll it, kept on the node meanwhile
+      // A long-running request (Kie, Comfy Router): poll it, kept on the node meanwhile.
+      // Only a run of one request does this: the node keeps one request to pick up again.
       if (result.polling) {
+        if (!mayPoll) throw new Error("This model's requests cannot be sent several at once. Set Images per run to 1.");
         result = await waitForPendingTask(ctx, pendingTaskFrom(result), headers);
+        if (!result.success) throw new Error(result.error || "Generation failed");
+      }
+      return result;
+    };
 
-        if (!result.success) {
-          updateNodeData(node.id, {
-            status: "error",
-            error: result.error || "Generation failed",
-          });
-          throw new Error(result.error || "Generation failed");
-        }
+    // A request of a several-request run: its own count, and its own seed when the model has one
+    // (the same seed would make every image alike).
+    const parametersForRequest = (count: number, index: number): Record<string, unknown> | undefined => {
+      const parameters = withImageCount(baseParameters, capability, count);
+      const seed = capability.mode === "fanout" ? Number(parameters?.seed) : NaN;
+      return Number.isFinite(seed) && parameters?.seed !== "" && parameters?.seed !== null ? { ...parameters, seed: seed + index } : parameters;
+    };
+
+    try {
+      if (plan.length === 1) {
+        finishNanoBanana(ctx, await requestOnce(requestPayload, true), { ...requestPayload, costUnits: plan[0] });
+        return;
       }
 
-      finishNanoBanana(ctx, result, requestPayload);
+      // Several requests at once: what comes back is merged, in request order, into one run.
+      const outcomes = await runRequests(
+        plan,
+        (count, index) => requestOnce({ ...requestPayload, parameters: parametersForRequest(count, index) }, false),
+        { signal },
+      );
+      const merged = mergeOutcomes(outcomes);
+      if (!merged.result.success) throw new Error(merged.result.error || "Generation failed");
+      finishNanoBanana(ctx, merged.result, { ...requestPayload, costUnits: merged.succeededUnits, note: merged.note });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;
@@ -237,6 +268,14 @@ export interface NanoBananaRequest extends GenerationRequest {
   resolution: string;
   useGoogleSearch: boolean;
   useImageSearch: boolean;
+  /**
+   * Images the provider was asked for, and delivered, for the run (default 1):
+   * a price per image is paid this many times. Several requests of one run
+   * count only the ones that came back.
+   */
+  costUnits?: number;
+  /** A note for the node when the run lost some of its images ("3 of 4 images succeeded: ..."). */
+  note?: string;
 }
 
 /**
@@ -288,16 +327,17 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   // model, so it is wrong for any other pick and after a fallback.
   const historyModel = provider === "gemini" ? modelToUse.modelId : modelToUse.displayName || modelToUse.modelId;
 
-  // What the run cost: the provider's own figure when it reports one
+  // What the run cost: the provider's own figure when it reports one (it covers every image of its answer)
+  const costUnits = Math.max(1, request.costUnits ?? 1);
   let runCost: number | null = null;
   let costEstimated = true;
   if ((provider === "openai" || isNb3Run) && generation?.cost && Number.isFinite(generation.cost.amount) && generation.cost.amount >= 0) {
     runCost = generation.cost.amount;
     costEstimated = generation.cost.estimated;
   } else if ((provider === "fal" || (provider === "openai" && !isOpenAIGptImage(modelToUse.modelId))) && modelToUse.pricing) {
-    runCost = modelToUse.pricing.amount;
+    runCost = modelToUse.pricing.amount * costUnits;
   } else if (modelToUse.provider === "gemini") {
-    runCost = calculateGenerationCost(modelToUse.modelId as ModelType, request.resolution as Resolution);
+    runCost = calculateGenerationCost(modelToUse.modelId as ModelType, request.resolution as Resolution) * costUnits;
   }
 
   // Aspect ratio, resolution and search grounding are Gemini request
@@ -367,6 +407,8 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
     outputImageRefs: undefined,
     status: "complete",
     error: null,
+    // A run that lost some of its images says so; any other clears the last run's note
+    runNote: request.note,
     ...(newHistoryItems.length > 0
       ? { imageHistory: updatedHistory, selectedHistoryIndex: newHistoryItems[0].id === imageIdOf(0) ? 0 : -1 }
       : {}),

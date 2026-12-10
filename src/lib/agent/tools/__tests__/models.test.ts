@@ -241,6 +241,8 @@ describe("setting a provider model", () => {
       selectedModel: { provider: "openai", modelId: "gpt-image-2.5-flare", displayName: "GPT Image 2.5 Flare", capabilities: ["text-to-image", "image-to-image"] },
       parameters: { size: "auto", quality: "auto", background: "auto", output_format: "png", output_compression: 100 },
       inputSchema: schema.inputs,
+      // A new model lets go of the old one's image-count setting (read again from its schema)
+      imageCountParam: null,
     });
     // The node's schema load finds nothing to change.
     expect(sameInputSchema(op.data.inputSchema as never, schema.inputs)).toBe(true);

@@ -12,7 +12,9 @@ describe("OpenAI image settings validation", () => {
     expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { quality: "max" })).toBeNull();
     expect(validateOpenAIImageParameters("gpt-image-1", { quality: "max" })).toBeTruthy();
     expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { background: "transparent", output_format: "jpeg" })).toContain("PNG or WebP");
-    expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { n: 2 })).toContain("one output");
+    expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { n: 2 })).toBeNull();
+    expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { n: 10 })).toBeNull();
+    for (const bad of [0, 11, 1.5, "2", null]) expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { n: bad })).toContain("from 1 to 10");
     expect(validateOpenAIImageParameters("gpt-image-2.5-flare", { output_compression: 101 })).toBeTruthy();
   });
 });
@@ -103,7 +105,7 @@ describe("GPT Image 2.6 SVG and GIF settings", () => {
     [{ output_format: "svg", svg_model: "gpt-5.5", svg_reasoning_effort: "turbo" }, "Unsupported SVG reasoning effort."],
     [{ output_format: "svg", svg_reasoning_effort: "low" }, "Choose an SVG author model to set its reasoning effort."],
     [{ output_format: "svg", svg_model: 5 }, "SVG author model must be a model id of at most 200 characters."],
-    [{ output_format: "svg", n: 2 }, "OpenAI nodes currently support one output image per run (n=1)."],
+    [{ output_format: "svg", n: 2 }, "SVG output makes one image per request (OpenAI requires n=1). Set images per run to 1 or pick another output format."],
     [{ output_format: "gif" }, null],
     [{ output_format: "gif", frame_count: 2, frame_duration_ms: 20 }, null],
     [{ output_format: "gif", frame_count: 16, frame_duration_ms: 2000, size: "auto" }, null],

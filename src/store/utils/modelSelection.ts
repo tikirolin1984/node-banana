@@ -72,6 +72,8 @@ export function modelSelectionData(type: GenerateNodeType, model: ProviderModel)
   if (type === "generateVideo") {
     return { selectedModel, parameters: {}, inputSchema: buildVeoInputSchema(model.id) } as Partial<WorkflowNodeData>;
   }
+  // A new image model brings its own count setting (read again from its schema); the node's Images per run stays.
+  if (type === "nanoBanana") return { selectedModel, parameters: {}, imageCountParam: null } as Partial<WorkflowNodeData>;
   return { selectedModel, parameters: {} } as Partial<WorkflowNodeData>;
 }
 

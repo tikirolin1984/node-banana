@@ -483,6 +483,7 @@ export const NODE_CATALOG: Record<NodeType, NodeCatalogEntry> = {
       { field: "model", kind: "model", description: `Any image model search_models finds for a provider the user has a key for: a Gemini id (${IMAGE_MODEL_IDS.join(", ")}) or another provider's (OpenAI, fal, Replicate, Kie, WaveSpeed, ComfyUI) as its exact id or {"provider": "...", "modelId": "..."}.`, default: "omit to use the user's saved default (nano-banana-pro if none)" },
       { field: "aspectRatio", kind: "enum", values: EXTENDED_ASPECT_RATIOS, description: `Output aspect ratio. 1:4, 1:8, 4:1 and 8:1 need ${imageModelsWith((m) => m.aspectRatios.includes("8:1"), "or")}.`, default: "omit to use the user's saved default (1:1 if none)" },
       { field: "resolution", kind: "enum", values: ALL_RESOLUTIONS, description: `${IMAGE_MODELS.filter((m) => m.resolutions.length > 0).map((m) => `${m.id}: ${m.resolutions.join("|")}`).join("; ")}; others have none.`, default: "omit to use the user's saved default (1K if none)" },
+      { field: "imagesPerRun", kind: "integer", min: 1, max: 10, description: "Images one run returns from the one prompt. Costs N times; 1 for SVG output and some nano-banana-3 tasks.", default: "1" },
       { field: "useGoogleSearch", kind: "boolean", description: `Ground the image in Google Search (${imageModelsWith((m) => m.googleSearch)}).`, default: "false" },
       { field: "useImageSearch", kind: "boolean", description: `Use image search (${imageModelsWith((m) => m.imageSearch)} only).`, default: "false" },
       { ...modelParametersSetting, description: `Other providers' models, and nano-banana-3's own settings {task, background, outputFormat, thinkingLevel} (see its model note); other Gemini image models use the fields above. ${modelParametersSetting.description}` },
@@ -492,7 +493,7 @@ export const NODE_CATALOG: Record<NodeType, NodeCatalogEntry> = {
       "Always connect a text input (a Prompt or LLM). Images are optional; several may be connected.",
       "aspectRatio, resolution and the search options apply to Gemini models; other providers' models take modelParameters instead. Each provider needs its API key, which the user adds in Settings → Providers.",
     ],
-    dataFields: ["model", "selectedModel", "aspectRatio", "resolution", "useGoogleSearch", "useImageSearch", "parameters", "inputSchema"],
+    dataFields: ["model", "selectedModel", "aspectRatio", "resolution", "imagesPerRun", "useGoogleSearch", "useImageSearch", "parameters", "inputSchema"],
   },
   generateVideo: {
     type: "generateVideo",

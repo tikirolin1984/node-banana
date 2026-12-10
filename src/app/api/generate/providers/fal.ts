@@ -7,6 +7,7 @@
 
 import { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { validateMediaUrl } from "@/utils/urlValidation";
+import { withMoreImages } from "./imageOutputs";
 import { fetchWithRetry } from "@/lib/providers/retry";
 import { clearFalSchemaCache, fetchFalInputSchema } from "@/lib/providers/falSchema";
 import {
@@ -435,6 +436,7 @@ export async function generateWithFalQueue(
 
       // Extract media URL from result
       let mediaUrl: string | null = null;
+      let moreImageUrls: unknown[] = [];
 
       // Check for 3D model output (GLB mesh) — must check before images
       if (result.model_mesh?.url) {
@@ -453,6 +455,8 @@ export async function generateWithFalQueue(
         mediaUrl = result.audio.url;
       } else if (result.images && Array.isArray(result.images) && result.images.length > 0) {
         mediaUrl = result.images[0].url;
+        // A request for several images lists them all; the first decides the run, the rest follow it.
+        moreImageUrls = result.images.map((entry: { url?: string } | string) => (typeof entry === "string" ? entry : entry?.url));
       } else if (result.image && result.image.url) {
         mediaUrl = result.image.url;
       } else if (result.output && typeof result.output === "string") {
@@ -578,7 +582,7 @@ export async function generateWithFalQueue(
       const mediaBase64 = Buffer.from(mediaArrayBuffer).toString("base64");
       console.log(`[API:${requestId}] SUCCESS - Returning ${isVideo ? "video" : "image"}`);
 
-      return {
+      return withMoreImages(requestId, {
         success: true,
         outputs: [
           {
@@ -587,7 +591,7 @@ export async function generateWithFalQueue(
             url: mediaUrl,
           },
         ],
-      };
+      }, moreImageUrls);
     }
 
     if (status === "FAILED") {

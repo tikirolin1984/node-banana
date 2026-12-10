@@ -8,6 +8,7 @@
 import { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { fetchWithRetry } from "@/lib/providers/retry";
 import { validateMediaUrl } from "@/utils/urlValidation";
+import { withMoreImages } from "./imageOutputs";
 
 type WaveSpeedStatus = "created" | "pending" | "processing" | "completed" | "failed";
 
@@ -417,7 +418,8 @@ export async function generateWithWaveSpeed(
 
   console.log(`[API:${requestId}] SUCCESS - Returning ${isVideoModel ? "video" : "image"}`);
 
-  return {
+  // A request for several images lists them all; the first decides the run, the rest follow it.
+  return withMoreImages(requestId, {
     success: true,
     outputs: [
       {
@@ -426,6 +428,5 @@ export async function generateWithWaveSpeed(
         url: outputUrl,
       },
     ],
-  };
+  }, outputUrls);
 }
-

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ProviderType, ModelInputDef } from "@/types";
 import { ModelParameter } from "@/lib/providers/types";
 import { OPENAI_MARKUP_PROMPT_HINT, isOpenAIGptImage, openAIImageSupportsMarkup, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
@@ -56,6 +56,14 @@ interface ModelParametersProps {
   onParametersChange: (parameters: Record<string, unknown>) => void;
   onExpandChange?: (expanded: boolean, parameterCount: number) => void;
   onInputsLoaded?: (inputs: ModelInputDef[]) => void;
+  /** Called with the model's settings once they are known (empty for no model). */
+  onParametersLoaded?: (parameters: ModelParameter[]) => void;
+  /**
+   * Settings the node controls itself (the image count behind "Images per run"):
+   * not listed here, so one setting never has two controls. Their schema
+   * defaults are still filled in, as for any setting.
+   */
+  hiddenParameters?: readonly string[];
 }
 
 /**
@@ -70,7 +78,12 @@ function ModelParametersInner({
   onParametersChange,
   onExpandChange,
   onInputsLoaded,
+  onParametersLoaded,
+  hiddenParameters,
 }: ModelParametersProps) {
+  // Read through a ref: the callback is not a dependency of the schema fetch below.
+  const parametersLoadedRef = useRef(onParametersLoaded);
+  parametersLoadedRef.current = onParametersLoaded;
   const [schema, setSchema] = useState<ModelParameter[]>([]);
   // Tracks which `${provider}:${modelId}` the current `schema` belongs to.
   // Prevents the defaults effect from writing a previous model's defaults into
@@ -90,6 +103,7 @@ function ModelParametersInner({
       setSchema([]);
       setSchemaKey("");
       onInputsLoaded?.([]);
+      parametersLoadedRef.current?.([]);
       return;
     }
 
@@ -107,6 +121,7 @@ function ModelParametersInner({
         setSchema(cached.parameters);
         setSchemaKey(currentKey);
         onInputsLoaded?.(cached.inputs);
+        parametersLoadedRef.current?.(cached.parameters);
         return;
       }
 
@@ -158,6 +173,7 @@ function ModelParametersInner({
         if (onInputsLoaded) {
           onInputsLoaded(inputs);
         }
+        parametersLoadedRef.current?.(params);
       } catch (err) {
         if (cancelled) return;
         console.error("Failed to fetch model schema:", err);
@@ -227,7 +243,7 @@ function ModelParametersInner({
   const sortedSchema = useMemo(() => {
     // Settings that only apply to another value of a controlling setting (compression for JPEG/WebP,
     // frame count for GIF, SVG author for SVG) are hidden; the server never sends them either.
-    return visibleParameters(schema, parameters).sort((a, b) => {
+    return visibleParameters(schema, parameters).filter((param) => !hiddenParameters?.includes(param.name)).sort((a, b) => {
       // Sort order: dropdowns first, then numbers, then strings, then checkboxes last
       const typeOrder = (p: ModelParameter) => {
         if (p.enum && p.enum.length > 0) return 0; // dropdowns first
@@ -237,7 +253,7 @@ function ModelParametersInner({
       };
       return typeOrder(a) - typeOrder(b);
     });
-  }, [schema, parameters]);
+  }, [schema, parameters, hiddenParameters]);
 
   // Don't render if no model selected
   if (!modelId) {

@@ -9,6 +9,9 @@ import { mimeOfExtension, sniffExtension } from "@/utils/mediaSniff";
 
 const OPENAI_API_BASE = "https://api.openai.com/v1/images";
 const OPENAI_IMAGE_TIMEOUT_MS = 240_000;
+/** Each further image of one request adds time; the route itself is allowed ten minutes. */
+const OPENAI_EXTRA_IMAGE_TIMEOUT_MS = 60_000;
+const OPENAI_MAX_TIMEOUT_MS = 540_000;
 const MAX_REFERENCE_IMAGES = 16;
 const MAX_REFERENCE_BYTES = 50 * 1024 * 1024;
 const IMAGE_MIME_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
@@ -194,35 +197,45 @@ export async function generateWithOpenAI(requestId: string, apiKey: string, inpu
     body = JSON.stringify({ model: input.model.id, prompt: input.prompt, ...nestedSvg(settings) });
   }
 
-  const timeout = AbortSignal.timeout(OPENAI_IMAGE_TIMEOUT_MS);
+  const imageCount = Number(settings.n) || 1;
+  const timeout = AbortSignal.timeout(Math.min(OPENAI_IMAGE_TIMEOUT_MS + OPENAI_EXTRA_IMAGE_TIMEOUT_MS * (imageCount - 1), OPENAI_MAX_TIMEOUT_MS));
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
   try {
     signal.throwIfAborted();
-    console.log(`[API:${requestId}] OpenAI model=${input.model.id}, references=${images.length}`);
+    console.log(`[API:${requestId}] OpenAI model=${input.model.id}, references=${images.length}, n=${String(settings.n)}`);
     const response = await fetchWithRetry(`${OPENAI_API_BASE}/${images.length ? "edits" : "generations"}`, { method: "POST", headers, body, signal }, { label: "OpenAI images" });
     if (!response.ok) return await upstreamError(response, input.model.name, outputFormat);
     const data: OpenAIImageResponse = await response.json();
-    const base64 = data.data?.[0]?.b64_json;
-    if (typeof base64 !== "string" || !base64) return { success: false, error: "No image returned from OpenAI" };
-    // What the bytes are decides the label: OpenAI's output_format field only names the intent.
-    const head = decodeBase64(base64.slice(0, SNIFF_BASE64_CHARS));
-    const sniffedExtension = head ? sniffExtension(head, "image") : null;
-    const sniffed = sniffedExtension ? FORMAT_OF_EXTENSION[sniffedExtension] : undefined;
-    const declared = data.output_format ?? outputFormat;
-    if (outputFormat === "svg" || outputFormat === "gif") {
-      if (sniffed !== outputFormat) {
-        const got = sniffed ? sniffed.toUpperCase() : "unrecognised data";
-        return { success: false, statusCode: 502, errorCode: "unexpected_output_format", error: `${input.model.name}: ${outputFormat.toUpperCase()} output was requested but OpenAI returned ${got}.` };
+    const entries = Array.isArray(data.data) ? data.data : [];
+    // The first image decides the run; with n > 1 the others follow it in OpenAI's order (one that is empty is left out).
+    const returned = entries.map(entry => entry?.b64_json).filter((value): value is string => typeof value === "string" && value.length > 0);
+    if (returned.length === 0) return { success: false, error: "No image returned from OpenAI" };
+    const outputs: NonNullable<GenerationOutput["outputs"]> = [];
+    let format = "";
+    for (const base64 of returned) {
+      // What the bytes are decides the label: OpenAI's output_format field only names the intent.
+      const head = decodeBase64(base64.slice(0, SNIFF_BASE64_CHARS));
+      const sniffedExtension = head ? sniffExtension(head, "image") : null;
+      const sniffed = sniffedExtension ? FORMAT_OF_EXTENSION[sniffedExtension] : undefined;
+      const declared = data.output_format ?? outputFormat;
+      if (outputFormat === "svg" || outputFormat === "gif") {
+        if (sniffed !== outputFormat) {
+          const got = sniffed ? sniffed.toUpperCase() : "unrecognised data";
+          return { success: false, statusCode: 502, errorCode: "unexpected_output_format", error: `${input.model.name}: ${outputFormat.toUpperCase()} output was requested but OpenAI returned ${got}.` };
+        }
+      } else if (!sniffed && !["png", "jpeg", "webp"].includes(declared)) {
+        return { success: false, statusCode: 502, error: "OpenAI returned an unsupported image format." };
       }
-    } else if (!sniffed && !["png", "jpeg", "webp"].includes(declared)) {
-      return { success: false, statusCode: 502, error: "OpenAI returned an unsupported image format." };
+      // Unrecognisable bytes (a PNG/JPEG/WebP request only) keep the declared format, as before.
+      const imageFormat = sniffed ?? declared;
+      if (!format) format = imageFormat;
+      outputs.push({ type: "image", data: `data:${MIME_OF_FORMAT[imageFormat] ?? `image/${imageFormat}`};base64,${base64}` });
     }
-    // Unrecognisable bytes (a PNG/JPEG/WebP request only) keep the declared format, as before.
-    const format = sniffed ?? declared;
+    // `usage` covers every image of the request, so the estimate below is the run's cost.
     const usage = getUsage(data);
     return {
       success: true,
-      outputs: [{ type: "image", data: `data:${MIME_OF_FORMAT[format] ?? `image/${format}`};base64,${base64}` }],
+      outputs,
       generation: {
         modelId: input.model.id,
         parameters: settings,

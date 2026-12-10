@@ -56,6 +56,7 @@ import {
 import { validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
 import { NB3_APP_MODEL_ID, NB3_BACKGROUNDS, NB3_INPUT_SCHEMA, NB3_OUTPUT_FORMATS, NB3_TASK_IDS, NB3_THINKING_LEVELS, nb3ResolutionOptions, resolveNb3Settings } from "@/lib/providers/nanoBanana3";
 import type { ModelParameter } from "@/lib/providers/types";
+import { detectImageCountParam, imageCountCapability, validateImagesPerRun, type ImageCountParam } from "@/lib/providers/imageCount";
 import {
   cloneJson,
   containsMarker,
@@ -373,7 +374,36 @@ function normalizeResolution(value: unknown): string | undefined {
   return map[lower];
 }
 
+/** The node's Images per run, checked against what the model (as it will be after this call) can do. */
 function handleGenerateImage(run: FieldRun): void {
+  const imagesPerRun = take(run, "imagesPerRun");
+  handleGenerateImageSettings(run);
+  if (!imagesPerRun.present) return;
+  const { node, out, label } = run;
+  const coerced = coerceField(run, "imagesPerRun", imagesPerRun.value);
+  if ("error" in coerced) {
+    out.errors.push(`${label}: ${coerced.error}`);
+    return;
+  }
+  const selected = (out.patch.selectedModel ?? node.data.selectedModel) as { provider?: string; modelId?: string } | undefined;
+  const modelChanged = out.patch.selectedModel !== undefined;
+  const provider = selected?.provider ?? "gemini";
+  const capability = imageCountCapability({
+    provider,
+    modelId: selected?.modelId ?? (node.data.model as string | undefined) ?? "",
+    parameters: (out.patch.parameters ?? node.data.parameters) as Record<string, unknown> | undefined,
+    // A model chosen in this call has no schema read yet: the node reads it when it loads
+    countParam: (modelChanged ? out.patch.imageCountParam : node.data.imageCountParam) as ImageCountParam | null | undefined,
+  });
+  const problem = validateImagesPerRun(coerced.value, capability);
+  if (problem) {
+    out.errors.push(`${label}: ${problem}`);
+    return;
+  }
+  set(out, "imagesPerRun", coerced.value);
+}
+
+function handleGenerateImageSettings(run: FieldRun): void {
   const { node, out, label } = run;
   const selected = node.data.selectedModel as { provider?: string; modelId?: string; displayName?: string } | undefined;
   const currentProvider = selected?.provider ?? "gemini";
@@ -740,6 +770,12 @@ function decideGeminiOnly(type: GenerateNodeType, value: unknown): ModelDecision
 function applyProviderModel(run: FieldRun, type: GenerateNodeType, resolved: ResolvedModel): void {
   const { model, schema } = resolved;
   Object.assign(run.out.patch, providerModelPatch(type, resolved));
+  // The model's own image-count setting, which the node's Images per run drives
+  if (type === "nanoBanana") {
+    // (the model patch already cleared the old model's; this one's is read from the schema we have)
+    const countParam = detectImageCountParam(schema.parameters);
+    if (countParam) run.out.patch.imageCountParam = countParam;
+  }
   run.out.changes.push(`model=${model.id}${model.provider === "gemini" ? "" : ` (${model.provider})`}`);
   run.out.handlesMayChange = true;
   const provider = MODEL_PROVIDER_LABELS[model.provider as ModelProvider] ?? model.provider;
@@ -815,6 +851,11 @@ function applyModelParameters(run: FieldRun, type: GenerateNodeType, setting: { 
       if (param.default !== undefined) next[param.name] = cloneJson(param.default);
       else delete next[param.name];
       out.changes.push(`${param.name} reset`);
+      continue;
+    }
+    if (type === "nanoBanana" && detectImageCountParam([param])) {
+      out.errors.push(`${label}: ${param.name} is the number of images; set imagesPerRun instead (it drives ${param.name}).`);
+      failed = true;
       continue;
     }
     const coerced = coerceModelParameter(param, value);

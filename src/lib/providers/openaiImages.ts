@@ -235,13 +235,21 @@ export function validateOpenAIImageSize(size: unknown, outputFormat?: unknown): 
   return null;
 }
 
+/** Images API reference for `n` (generations and edits): "minimum: 1, maximum: 10". */
+export const OPENAI_MAX_IMAGES = 10;
+
 function integerInRange(value: unknown, minimum: number, maximum: number): boolean {
   return typeof value === "number" && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 
 export function validateOpenAIImageParameters(modelId: string, params: Record<string, unknown>): string | null {
-  if (params.n !== undefined && params.n !== 1) return "OpenAI nodes currently support one output image per run (n=1).";
   const format = params.output_format ?? "png";
+  if (params.n !== undefined) {
+    // Images API reference: "The number of images to generate. Must be between 1 and 10."
+    if (!integerInRange(params.n, 1, OPENAI_MAX_IMAGES)) return `OpenAI's image count (n) must be a whole number from 1 to ${OPENAI_MAX_IMAGES}.`;
+    // Guide and reference: "SVG generation requires n=1".
+    if (format === "svg" && params.n !== 1) return "SVG output makes one image per request (OpenAI requires n=1). Set images per run to 1 or pick another output format.";
+  }
   if (params.size !== undefined && isOpenAIGptImage(modelId)) {
     const error = validateOpenAIImageSize(params.size, format);
     if (error) return error;
@@ -296,7 +304,7 @@ export function validateOpenAIImageParameters(modelId: string, params: Record<st
  */
 export function openAIImageRequestSettings(modelId: string, params: Record<string, unknown>): Record<string, unknown> {
   const settings: Record<string, unknown> = { size: "auto", quality: "auto", background: "auto", output_format: "png", n: 1 };
-  for (const key of ["size", "quality", "background", "output_format", "complexity"] as const) {
+  for (const key of ["size", "quality", "background", "output_format", "complexity", "n"] as const) {
     if (params[key] !== undefined) settings[key] = params[key];
   }
   const format = settings.output_format;

@@ -63,7 +63,10 @@ describe("OpenAI Images provider", () => {
     { parameters: { size: "512x512" } },
     { parameters: { quality: "extreme" } },
     { parameters: { background: "transparent", output_format: "jpeg" } },
-    { parameters: { n: 2 } },
+    { parameters: { n: 11 } },
+    { parameters: { n: 0 } },
+    { parameters: { n: 2.5 } },
+    { model: { id: "gpt-image-2.6-flare", name: "GPT Image 2.6 Flare", provider: "openai", capabilities: ["text-to-image"], description: null }, parameters: { output_format: "svg", n: 2 } },
     { images: Array(17).fill("data:image/png;base64,b25l") },
     { images: ["https://example.com/image.png"] },
     { images: ["data:text/html;base64,b25l"] },
@@ -438,3 +441,72 @@ function sharpFreeLargePng(width: number, height: number): Uint8Array {
   out.write("IEND", 37, "ascii");
   return out;
 }
+
+describe("OpenAI Images provider: several images in one request (n)", () => {
+  const two = (extra = {}) => new Response(JSON.stringify({ data: [{ b64_json: pngB64 }, { b64_json: pngB64.replace(/A$/, "B") + "" }], usage, ...extra }));
+
+  it("sends n in a generations JSON body and returns every image in order", async () => {
+    mockFetch.mockResolvedValue(new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2Ux" }, { b64_json: "aW1hZ2Uy" }, { b64_json: "aW1hZ2Uz" }], output_format: "webp", usage })));
+    const result = await generateWithOpenAI("t", "k", input({ parameters: { n: 3, output_format: "webp" } }));
+    expect(mockFetch.mock.calls[0][0]).toBe("https://api.openai.com/v1/images/generations");
+    expect(body().n).toBe(3);
+    expect(result.outputs?.map(output => output.data)).toEqual(["aW1hZ2Ux", "aW1hZ2Uy", "aW1hZ2Uz"].map(data => `data:image/webp;base64,${data}`));
+    // Token usage covers the whole request, so the one estimate is the run's cost.
+    expect(result.generation?.usage).toEqual({ textInputTokens: 100, imageInputTokens: 0, imageOutputTokens: 1000 });
+    expect(result.generation?.cost?.amount).toBeCloseTo((100 * 5 + 1000 * 30) / 1_000_000);
+  });
+
+  it("sends n as a multipart field on edits", async () => {
+    mockFetch.mockResolvedValue(two());
+    const result = await generateWithOpenAI("t", "k", input({ images: [png], parameters: { n: 4 } }));
+    expect(mockFetch.mock.calls[0][0]).toBe("https://api.openai.com/v1/images/edits");
+    expect((mockFetch.mock.calls[0][1].body as FormData).get("n")).toBe("4");
+    expect(result.outputs).toHaveLength(2);
+  });
+
+  it("defaults to one image and accepts the limits 1 and 10", async () => {
+    mockFetch.mockResolvedValue(success());
+    await generateWithOpenAI("t", "k", input());
+    expect(body().n).toBe(1);
+    for (const n of [1, 10]) {
+      mockFetch.mockResolvedValue(success());
+      expect((await generateWithOpenAI("t", "k", input({ parameters: { n } }))).success).toBe(true);
+    }
+    expect(body(2).n).toBe(10);
+  });
+
+  it("keeps n=1 for SVG and refuses more before any request", async () => {
+    mockFetch.mockResolvedValue(success({ data: [{ b64_json: svgB64 }], output_format: "svg" }));
+    expect((await generateWithOpenAI("t", "k", input({ model: model26(), parameters: { output_format: "svg", n: 1 } }))).success).toBe(true);
+    expect(body().n).toBe(1);
+    mockFetch.mockClear();
+    const refused = await generateWithOpenAI("t", "k", input({ model: model26(), parameters: { output_format: "svg", n: 3 } }));
+    expect(refused).toMatchObject({ success: false, statusCode: 400, errorCode: "invalid_parameters" });
+    expect(refused.error).toMatch(/SVG.*n=1/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("returns every GIF of an n > 1 request and checks each one's bytes", async () => {
+    mockFetch.mockResolvedValue(success({ data: [{ b64_json: gifB64 }, { b64_json: gifB64 }], output_format: "gif" }));
+    const result = await generateWithOpenAI("t", "k", input({ model: model26(), parameters: { output_format: "gif", n: 2 } }));
+    expect(result.outputs?.map(output => output.data.slice(0, 15))).toEqual(["data:image/gif;", "data:image/gif;"]);
+    mockFetch.mockResolvedValue(success({ data: [{ b64_json: gifB64 }, { b64_json: pngB64 }], output_format: "gif" }));
+    expect(await generateWithOpenAI("t", "k", input({ model: model26(), parameters: { output_format: "gif", n: 2 } }))).toMatchObject({ success: false, errorCode: "unexpected_output_format" });
+  });
+
+  it("gives a request for more images more time, up to the route's limit", async () => {
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    mockFetch.mockResolvedValue(success());
+    await generateWithOpenAI("t", "k", input());
+    await generateWithOpenAI("t", "k", input({ parameters: { n: 10 } }));
+    expect(spy.mock.calls.map(call => call[0])).toEqual([240_000, 540_000]);
+    spy.mockRestore();
+  });
+
+  it("skips an empty entry but fails when none carries an image", async () => {
+    mockFetch.mockResolvedValue(success({ data: [{ b64_json: "aW1hZ2U=" }, {}] }));
+    expect((await generateWithOpenAI("t", "k", input({ parameters: { n: 2 } }))).outputs).toHaveLength(1);
+    mockFetch.mockResolvedValue(success({ data: [{}] }));
+    expect(await generateWithOpenAI("t", "k", input({ parameters: { n: 2 } }))).toMatchObject({ success: false, error: "No image returned from OpenAI" });
+  });
+});

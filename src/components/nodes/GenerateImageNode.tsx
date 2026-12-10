@@ -7,7 +7,8 @@ import { ModelParameters } from "./ModelParameters";
 import { useWorkflowStore, saveNanoBananaDefaults, useProviderApiKeys } from "@/store/workflowStore";
 import { deduplicatedFetch } from "@/utils/deduplicatedFetch";
 import { NanoBananaNodeData, AspectRatio, Resolution, MODEL_DISPLAY_NAMES, ProviderType, SelectedModel, ModelInputDef, GEMINI_IMAGE_MODELS, ModelType, geminiImageOptions } from "@/types";
-import { ProviderModel, ModelCapability } from "@/lib/providers/types";
+import { ProviderModel, ModelCapability, ModelParameter } from "@/lib/providers/types";
+import { capabilityMax, detectImageCountParam, effectiveImagesPerRun, imageCountCapability, imageCountHint, normalizeImagesPerRun } from "@/lib/providers/imageCount";
 import { ModelSearchDialog } from "@/components/modals/ModelSearchDialog";
 import { modelSelectionData } from "@/store/utils/modelSelection";
 import { ProviderBadge } from "./ProviderBadge";
@@ -28,6 +29,7 @@ import {
   EmptyState,
   ErrorMessage,
   ErrorOverlay,
+  NumberField,
   PendingTaskNotice,
   LoadingOverlay,
   SelectField,
@@ -246,7 +248,7 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
         displayName: GEMINI_IMAGE_MODELS.find(m => m.value === model)?.label || model,
       };
       // Nano Banana 3 has a second image input (the mask): its schema names the sockets.
-      updateNodeData(id, { selectedModel: newSelectedModel, inputSchema: isNanoBanana3(model) ? NB3_INPUT_SCHEMA : [] });
+      updateNodeData(id, { selectedModel: newSelectedModel, inputSchema: isNanoBanana3(model) ? NB3_INPUT_SCHEMA : [], imageCountParam: null });
     },
     [id, updateNodeData]
   );
@@ -306,6 +308,27 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
       updateNodeData(id, { inputSchema: inputs });
     },
     [id, updateNodeData]
+  );
+
+  // The model's own "how many images" setting, read from its schema: the node's
+  // Images per run drives it, so it is not listed a second time in the settings.
+  const imageCountParamRef = useRef(nodeData.imageCountParam);
+  imageCountParamRef.current = nodeData.imageCountParam;
+  const handleParametersLoaded = useCallback(
+    (params: ModelParameter[]) => {
+      const found = detectImageCountParam(params);
+      const current = imageCountParamRef.current;
+      if ((found?.name ?? null) === (current?.name ?? null) && found?.min === current?.min && found?.max === current?.max) return;
+      updateNodeData(id, { imageCountParam: found });
+    },
+    [id, updateNodeData],
+  );
+
+  const handleImagesPerRunChange = useCallback(
+    (value: number | undefined) => {
+      updateNodeData(id, { imagesPerRun: normalizeImagesPerRun(value) });
+    },
+    [id, updateNodeData],
   );
 
   const handleClearImage = useCallback(() => {
@@ -397,22 +420,55 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
   const mediaAspect =
     nodeData.outputImage && loadedAspect?.src === nodeData.outputImage ? loadedAspect.aspect : configuredAspect;
 
+  // Images per run: one request with the model's count setting, or several requests at once
+  const imageCapability = useMemo(
+    () => imageCountCapability({
+      provider: currentProvider,
+      modelId: nodeData.selectedModel?.modelId ?? nodeData.model,
+      parameters: nodeData.parameters,
+      countParam: nodeData.imageCountParam,
+    }),
+    [currentProvider, nodeData.selectedModel?.modelId, nodeData.model, nodeData.parameters, nodeData.imageCountParam],
+  );
+  const imagesPerRun = effectiveImagesPerRun(nodeData.imagesPerRun, imageCapability);
+  // A model's own count setting is replaced by the node's control (OpenAI's n is not a listed setting)
+  const hiddenParameters = useMemo(
+    () => (imageCapability.mode === "native" && !isGeminiProvider ? [imageCapability.paramName] : []),
+    [imageCapability, isGeminiProvider],
+  );
+
   const estimatedCost = useMemo(() => {
     if (!isGeminiProvider || !currentModelId) return null;
     try {
-      return formatCost(calculateGenerationCost(currentModelId as ModelType, nodeData.resolution || "2K"));
+      return formatCost(calculateGenerationCost(currentModelId as ModelType, nodeData.resolution || "2K") * imagesPerRun);
     } catch {
       return null;
     }
-  }, [isGeminiProvider, currentModelId, nodeData.resolution]);
+  }, [isGeminiProvider, currentModelId, nodeData.resolution, imagesPerRun]);
 
-  const summaryValues = isGeminiProvider
-    ? [
-        isNb3 && nb3Task.id !== "generate" ? nb3Task.label : null,
-        !isNb3 || nb3Task.aspect === "setting" ? nodeData.aspectRatio || "1:1" : null,
-        supportsResolution ? nodeData.resolution || "2K" : null,
-      ]
-    : [];
+  const summaryValues = [
+    ...(isGeminiProvider
+      ? [
+          isNb3 && nb3Task.id !== "generate" ? nb3Task.label : null,
+          !isNb3 || nb3Task.aspect === "setting" ? nodeData.aspectRatio || "1:1" : null,
+          supportsResolution ? nodeData.resolution || "2K" : null,
+        ]
+      : []),
+    imagesPerRun > 1 ? `${imagesPerRun} images` : null,
+  ];
+
+  const imagesPerRunField = imageCapability.mode !== "single" ? (
+    <NumberField
+      label="Images per run"
+      hint={imageCountHint(imageCapability)}
+      value={imagesPerRun}
+      min={1}
+      max={capabilityMax(imageCapability)}
+      integer
+      allowEmpty={false}
+      onChange={handleImagesPerRunChange}
+    />
+  ) : null;
 
   const hasSettings = Boolean(
     (isGeminiProvider && currentModelId) || (!isGeminiProvider && nodeData.selectedModel?.modelId) || nodeData.fallbackModel
@@ -468,6 +524,7 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
               onChange={handleResolutionChange}
             />
           )}
+          {imagesPerRunField}
           {modelOptions.googleSearch && (!isNb3 || nb3Task.tools) && (
             <CheckboxField label="Google Search" checked={nodeData.useGoogleSearch || false} onChange={handleGoogleSearchToggle} />
           )}
@@ -508,13 +565,18 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
       )}
 
       {settingsTab === "primary" && !isGeminiProvider && nodeData.selectedModel?.modelId && (
-        <ModelParameters
-          modelId={nodeData.selectedModel.modelId}
-          provider={currentProvider}
-          parameters={nodeData.parameters || {}}
-          onParametersChange={handleParametersChange}
-          onInputsLoaded={handleInputsLoaded}
-        />
+        <>
+          {imagesPerRunField}
+          <ModelParameters
+            modelId={nodeData.selectedModel.modelId}
+            provider={currentProvider}
+            parameters={nodeData.parameters || {}}
+            onParametersChange={handleParametersChange}
+            onInputsLoaded={handleInputsLoaded}
+            onParametersLoaded={handleParametersLoaded}
+            hiddenParameters={hiddenParameters}
+          />
+        </>
       )}
 
       {settingsTab === "fallback" && nodeData.fallbackModel && (
@@ -589,6 +651,16 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
                 Fallback used
               </div>
             )}
+            {nodeData.runNote && nodeData.status !== "loading" && (
+              <div
+                role="status"
+                data-testid="run-note"
+                className="absolute bottom-1 left-1 right-1 px-1.5 py-0.5 rounded bg-amber-900/80 text-amber-200 text-[9px] leading-[1.35] line-clamp-2 pointer-events-auto z-10"
+                title={nodeData.runNote}
+              >
+                {nodeData.runNote}
+              </div>
+            )}
             {nodeData.status === "loading" && <LoadingOverlay />}
             {nodeData.status === "error" && !pendingTask && <ErrorOverlay />}
             {isLoadingCarouselImage && <LoadingOverlay size={16} dim="light" />}
@@ -620,7 +692,7 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
         ) : nodeData.status === "error" ? (
           <ErrorMessage message={nodeData.error || "Failed"} />
         ) : (
-          <EmptyState message="Run to generate" hint="Connect inputs and run" meta={estimatedCost ? `~${estimatedCost}` : undefined} />
+          <EmptyState message="Run to generate" hint="Connect inputs and run" meta={estimatedCost ? `~${estimatedCost}${imagesPerRun > 1 ? ` for ${imagesPerRun} images` : ""}` : undefined} />
         )}
       </div>
     </NodeShell>

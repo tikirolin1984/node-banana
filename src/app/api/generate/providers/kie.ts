@@ -9,6 +9,7 @@ import { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { parseDataUrl } from "@/utils/dataUrl";
 import { validateMediaUrl } from "@/utils/urlValidation";
 import { fetchWithRetry } from "@/lib/providers/retry";
+import { withMoreImages } from "./imageOutputs";
 
 const MAX_MEDIA_SIZE = 500 * 1024 * 1024; // 500MB
 const MAX_UPLOAD_SIZE = 20 * 1024 * 1024; // 20MB
@@ -813,6 +814,7 @@ export async function fetchKieMediaResult(
   let mediaUrl: string | null = null;
   let isVideo = false;
   let isAudio = false;
+  let moreImageUrls: unknown[] = [];
   const isAudioModel = capabilities.some(c => c.includes("audio"));
 
   console.log(`[API:${requestId}] Kie poll result data:`, JSON.stringify(data).substring(0, 500));
@@ -832,6 +834,7 @@ export async function fetchKieMediaResult(
 
     if (resultUrls && resultUrls.length > 0) {
       mediaUrl = resultUrls[0];
+      moreImageUrls = resultUrls;
       isVideo = mediaUrl.includes('.mp4') || mediaUrl.includes('.webm') || mediaUrl.includes('video');
     } else if (data.videoUrl) {
       mediaUrl = data.videoUrl as string;
@@ -929,7 +932,8 @@ export async function fetchKieMediaResult(
   const mediaBase64 = Buffer.from(mediaArrayBuffer).toString("base64");
   console.log(`[API:${requestId}] SUCCESS - Returning ${isVideo ? "video" : "image"}`);
 
-  return {
+  // A task for several images lists them all in resultUrls; the first decides the run, the rest follow it.
+  return withMoreImages(requestId, {
     success: true,
     outputs: [
       {
@@ -938,5 +942,5 @@ export async function fetchKieMediaResult(
         url: mediaUrl,
       },
     ],
-  };
+  }, moreImageUrls);
 }

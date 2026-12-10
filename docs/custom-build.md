@@ -34,8 +34,27 @@ The repo wants Node 22 (`.nvmrc`). Node 26 breaks the browser-style tests (`loca
 - **GPT Image 2.6 / 2.5** (OpenAI direct, and Replicate): complexity (2.6), SVG and GIF output (2.6),
   markup-guided edits (2.5+, input "Markup overlay"). OpenAI's model list is discovered live from
   `/v1/models` and merged with the table in `src/lib/providers/openaiCatalog.ts`.
-- **Several images per run**: layers, SVG + preview, upscaled batches. All go to the carousel, the
-  assets library, and extra output sockets `Image 2`, `Image 3`...
+- **Several images in one answer**: layers, SVG + preview, upscaled batches, "Images per run". All go to
+  the carousel, the assets library, and extra output sockets `Image 2`, `Image 3`...
+- **Images per run** (1-10, Generate Image node): one prompt, one run, N images, without running the
+  workflow N times. Where it works is decided in one table, `imageCountCapability()` in
+  `src/lib/providers/imageCount.ts`, which the node, the executor and the AI agent all read:
+  - *native*: the model makes all N in one request through its own count setting. OpenAI GPT Image uses
+    `n` (1-10; SVG output is always 1). Replicate, fal, WaveSpeed, Kie and ComfyUI models are native when
+    their settings list a count (`number_of_images`, `num_images`, `num_outputs`...); the node reads that
+    name from the schema and drives it, so the setting is shown once, as "Images per run".
+  - *several requests*: Gemini image models, Nano Banana 3 "Generate / edit", and Replicate/fal/WaveSpeed
+    models without a count setting. The app sends N independent requests, 3 at a time, and merges the
+    images in order. If some fail, the run keeps the images that came back and shows "k of N images
+    succeeded: <first error>"; if all fail it is an error. Stop cancels the ones still waiting.
+  - *one image*: SVG output, Nano Banana 3 tasks other than generate (they already return a set), and
+    Kie/ComfyUI models with no count setting (their requests are polled, one per node). The control is hidden.
+
+  Every run costs N times one image (only the images that came back are counted). It composes with
+  "Run N x" and with Array batching: each of those runs produces N images. To add a provider, give it a
+  branch in `imageCountCapability()` (a provider whose schema lists a count needs nothing if the name is in
+  `COUNT_PARAMETER_NAMES`). Providers that answer with several images must return all of them in
+  `GenerationOutput.outputs` (`src/app/api/generate/providers/imageOutputs.ts` fetches the extras).
 - **Annotation node**: new outputs **Overlay** (marks only, transparent PNG) for OpenAI markup edits
   and **Mask** (white inside filled shapes) for Nano Banana 3 mask edits. Both match the image's pixel size.
 - **Named input sockets** (Mask, Markup) work for every provider, not only ComfyUI.

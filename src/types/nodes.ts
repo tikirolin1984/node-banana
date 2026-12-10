@@ -263,6 +263,16 @@ export interface NanoBananaNodeData extends BaseNodeData {
   parameters?: Record<string, unknown>; // Model-specific parameters for external providers
   fallbackParameters?: Record<string, unknown>; // Parameters for fallback model
   inputSchema?: ModelInputDef[]; // Model's input schema for dynamic handles
+  /**
+   * Images one run returns (1-10, unset = 1). One run, one prompt: a model with
+   * its own count setting makes them in one request, any other is sent as
+   * several requests at once (see lib/providers/imageCount.ts).
+   */
+  imagesPerRun?: number;
+  /** The model's own "how many images" setting, read from its schema; the executor fills it from `imagesPerRun`. */
+  imageCountParam?: { name: string; min: number; max: number } | null;
+  /** A note on the last run that is not an error, e.g. "3 of 4 images succeeded: ...". */
+  runNote?: string | null;
   parametersExpanded?: boolean; // Collapse state for inline parameter display
   status: NodeStatus;
   error: string | null;

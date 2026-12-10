@@ -7,7 +7,7 @@
 import { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { fetchWithRetry } from "@/lib/providers/retry";
 import { validateMediaUrl } from "@/utils/urlValidation";
-import { kindOfExtension, mimeOfExtension, sniffExtension } from "@/utils/mediaSniff";
+import { outputContentType, MAX_OUTPUTS } from "./imageOutputs";
 import {
   getParameterTypesFromSchema,
   coerceParameterTypes,
@@ -289,39 +289,7 @@ export async function generateWithReplicate(
   return { success: true, outputs };
 }
 
-/** Replicate's models take up to ten images per run (number_of_images); this bounds a runaway list. */
-const MAX_OUTPUTS = 16;
-
 type FetchedOutput = { success: true; output: NonNullable<GenerationOutput["outputs"]>[number] } | { success: false; error: string };
-
-/**
- * The MIME type of a fetched output. The response header is used when it names
- * concrete media and the bytes do not contradict it (a header of image/png on a
- * GIF, or image/jpg, is corrected); a missing or generic header
- * (application/octet-stream, text/xml) is replaced by what the bytes, then the
- * URL's extension, say, so SVG and GIF results keep their type. Without any
- * evidence it stays image/png, as before.
- */
-function outputContentType(header: string | null, bytes: Uint8Array, mediaUrl: string): string {
-  const declared = (header || "").split(";")[0].trim().toLowerCase();
-  const concrete = declared.startsWith("audio/") || declared.startsWith("video/") || declared.startsWith("image/");
-  const sniffed = sniffExtension(bytes);
-  const sniffedMime = sniffed ? mimeOfExtension(sniffed) : null;
-  if (concrete) {
-    // Only a still-image header is second-guessed: a video/audio container's family is ambiguous (mp4 vs m4a)
-    if (declared.startsWith("image/") && sniffed && kindOfExtension(sniffed) === "image" && sniffedMime && sniffedMime !== declared) return sniffedMime;
-    return header!;
-  }
-  if (sniffedMime) return sniffedMime;
-  let extension: string | undefined;
-  try {
-    extension = /\.([a-z0-9]{2,5})$/i.exec(new URL(mediaUrl).pathname)?.[1]?.toLowerCase();
-  } catch {
-    // validateMediaUrl already accepted it; an odd URL just has no extension to read.
-  }
-  const fromUrl = extension === "jpeg" ? mimeOfExtension("jpg") : extension ? mimeOfExtension(extension) : null;
-  return fromUrl || header || "image/png";
-}
 
 async function fetchReplicateOutput(requestId: string, mediaUrl: string, input: GenerationInput): Promise<FetchedOutput> {
   console.log(`[API:${requestId}] Fetching output from: ${mediaUrl.substring(0, 80)}...`);
