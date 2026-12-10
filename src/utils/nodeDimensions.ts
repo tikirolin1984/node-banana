@@ -34,6 +34,8 @@ export function getImageDimensions(
 
     img.onload = () => {
       clearTimeout(timeout);
+      // An SVG with a viewBox but no width/height reports 0x0: size unknown.
+      if (!img.naturalWidth || !img.naturalHeight) { safeResolve(null); return; }
       safeResolve({ width: img.naturalWidth, height: img.naturalHeight });
     };
     img.onerror = () => {

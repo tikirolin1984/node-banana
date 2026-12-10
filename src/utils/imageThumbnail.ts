@@ -33,6 +33,9 @@ export async function generateThumbnail(
   quality: number = 0.6
 ): Promise<string> {
   if (!base64DataUrl) return base64DataUrl;
+  // A thumbnail is a still JPEG: it would freeze a GIF on its first frame and
+  // put a black background behind a transparent SVG. These stay as they are.
+  if (/^data:image\/(gif|svg\+xml)/i.test(base64DataUrl)) return base64DataUrl;
 
   return withSlot(async () => {
     try {
