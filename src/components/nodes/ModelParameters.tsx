@@ -3,7 +3,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { ProviderType, ModelInputDef } from "@/types";
 import { ModelParameter } from "@/lib/providers/types";
-import { isOpenAIGptImage, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
+import { OPENAI_MARKUP_PROMPT_HINT, isOpenAIGptImage, openAIImageSupportsMarkup, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
+import { visibleParameters } from "@/lib/providers/parameterVisibility";
 import { OpenAIImageSizeField } from "./OpenAIImageSizeField";
 import { useProviderApiKeys } from "@/store/workflowStore";
 import { deduplicatedFetch } from "@/utils/deduplicatedFetch";
@@ -20,6 +21,9 @@ interface SchemaCacheEntry {
 }
 
 function getCachedSchema(modelId: string, provider: string): SchemaCacheEntry | null {
+  // OpenAI's schema is built locally from the model id and changes with the app (new output formats,
+  // new releases), so a copy from an older build is never trusted.
+  if (provider === "openai") return null;
   try {
     const cache = JSON.parse(localStorage.getItem(SCHEMA_CACHE_KEY) || "{}");
     const key = `${provider}:${modelId}`;
@@ -35,6 +39,7 @@ function getCachedSchema(modelId: string, provider: string): SchemaCacheEntry | 
 }
 
 function setCachedSchema(modelId: string, provider: string, parameters: ModelParameter[], inputs: ModelInputDef[]) {
+  if (provider === "openai") return;
   try {
     const cache = JSON.parse(localStorage.getItem(SCHEMA_CACHE_KEY) || "{}");
     cache[`${provider}:${modelId}`] = { parameters, inputs, timestamp: Date.now() };
@@ -220,7 +225,9 @@ function ModelParametersInner({
   const isOpenAI25 = provider === "openai" && isOpenAIGptImage(modelId);
   const parameterError = isOpenAI25 ? validateOpenAIImageParameters(modelId, { ...parameters, size: "auto" }) : null;
   const sortedSchema = useMemo(() => {
-    return schema.filter(param => !isOpenAI25 || param.name !== "output_compression" || ["jpeg", "webp"].includes(String(parameters.output_format))).sort((a, b) => {
+    // Settings that only apply to another value of a controlling setting (compression for JPEG/WebP,
+    // frame count for GIF, SVG author for SVG) are hidden; the server never sends them either.
+    return visibleParameters(schema, parameters).sort((a, b) => {
       // Sort order: dropdowns first, then numbers, then strings, then checkboxes last
       const typeOrder = (p: ModelParameter) => {
         if (p.enum && p.enum.length > 0) return 0; // dropdowns first
@@ -230,7 +237,7 @@ function ModelParametersInner({
       };
       return typeOrder(a) - typeOrder(b);
     });
-  }, [schema, isOpenAI25, parameters.output_format]);
+  }, [schema, parameters]);
 
   // Don't render if no model selected
   if (!modelId) {
@@ -259,6 +266,7 @@ function ModelParametersInner({
             isOpenAI25 && param.name === "size" ? <OpenAIImageSizeField
               key={`${provider}:${modelId}:size`}
               value={String(parameters.size ?? "auto")}
+              outputFormat={parameters.output_format}
               onChange={size => handleParameterChange("size", size)}
             /> : <ParameterInput
               key={param.name}
@@ -268,12 +276,21 @@ function ModelParametersInner({
               onChange={handleParameterChange}
             />
           ))}
+          {isOpenAI25 && openAIImageSupportsMarkup(modelId) && <p className="text-node text-neutral-500">{OPENAI_MARKUP_PROMPT_HINT}</p>}
           {parameterError && <p role="alert" className="text-node text-red-400">{parameterError}</p>}
         </FieldList>
       )}
     </div>
   );
 }
+
+/** Names that read badly when split on underscores. */
+const PARAMETER_LABELS: Record<string, string> = {
+  output_compression: "compression",
+  frame_duration_ms: "frame duration (ms)",
+  svg_model: "SVG author model",
+  svg_reasoning_effort: "SVG reasoning effort",
+};
 
 interface ParameterInputProps {
   param: ModelParameter;
@@ -292,7 +309,7 @@ function ParameterInputInner({ param, name, value, onChange }: ParameterInputPro
     onChange(name, value);
   }, [name, onChange]);
   // snake_case and camelCase (Google's aspectRatio, imageSize) both read as words.
-  const displayName = (param.name === "output_compression" ? "compression" : param.name)
+  const displayName = (PARAMETER_LABELS[param.name] ?? param.name)
     .replace(/_/g, " ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/\b\w/g, (c) => c.toUpperCase());

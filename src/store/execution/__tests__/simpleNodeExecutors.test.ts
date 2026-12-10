@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   executeAnnotation,
   executePrompt,
@@ -9,6 +9,16 @@ import {
   executeGlbViewer,
 } from "../simpleNodeExecutors";
 import type { NodeExecutionContext } from "../types";
+
+const mockRenderLayers = vi.fn();
+vi.mock("@/utils/annotationRender", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/annotationRender")>()),
+  renderAnnotationLayersForImage: (...args: unknown[]) => mockRenderLayers(...args),
+}));
+beforeEach(() => {
+  mockRenderLayers.mockReset();
+  mockRenderLayers.mockResolvedValue(null);
+});
 import type { WorkflowNode, WorkflowEdge } from "@/types";
 
 function makeCtx(
@@ -122,6 +132,66 @@ describe("executeAnnotation", () => {
 
     expect(ctx.updateNodeData).toHaveBeenCalledWith("ann", { sourceImage: "new-image", sourceImageRef: undefined });
     expect(ctx.updateNodeData).toHaveBeenCalledWith("ann", { outputImage: "new-image", outputImageRef: undefined });
+  });
+
+  describe("overlay and mask", () => {
+    const layers = { width: 1, height: 1, overlay: "data:image/png;base64,ov", mask: "data:image/png;base64,mk", overlayBytes: 2, warnings: [] };
+    const withImage = (image: string) =>
+      vi.fn().mockReturnValue({ images: [image], videos: [], audio: [], text: null, dynamicInputs: {}, easeCurve: null });
+
+    it("makes an empty overlay and mask for a new pass-through image, at that image's size", async () => {
+      mockRenderLayers.mockResolvedValue(layers);
+      const node = makeNode("ann", "annotation", { outputImage: null, annotations: [] });
+      const ctx = makeCtx(node, { getConnectedInputs: withImage("new-image") });
+
+      await executeAnnotation(ctx);
+
+      expect(mockRenderLayers).toHaveBeenCalledWith("new-image", []);
+      expect(ctx.updateNodeData).toHaveBeenCalledWith("ann", {
+        overlayImage: "data:image/png;base64,ov",
+        overlayImageRef: undefined,
+        maskImage: "data:image/png;base64,mk",
+        maskImageRef: undefined,
+      });
+    });
+
+    it("renders workflows saved before the layers existed from the stored annotations", async () => {
+      mockRenderLayers.mockResolvedValue(layers);
+      const shapes = [{ id: "1", type: "rectangle", x: 0, y: 0, width: 5, height: 5, stroke: "#f00", strokeWidth: 2, opacity: 1, fill: null }];
+      const node = makeNode("ann", "annotation", { sourceImage: "src", outputImage: "flattened", annotations: shapes });
+      const ctx = makeCtx(node, { getConnectedInputs: withImage("src") });
+
+      await executeAnnotation(ctx);
+
+      expect(mockRenderLayers).toHaveBeenCalledWith("src", shapes);
+      expect(ctx.updateNodeData).toHaveBeenCalledWith("ann", expect.objectContaining({ overlayImage: "data:image/png;base64,ov", maskImage: "data:image/png;base64,mk" }));
+      // The user's flattened output is untouched
+      const outputCall = (ctx.updateNodeData as ReturnType<typeof vi.fn>).mock.calls.find((c) => (c[1] as Record<string, unknown>).outputImage !== undefined);
+      expect(outputCall).toBeUndefined();
+    });
+
+    it("leaves existing layers alone when the output is the user's own drawing", async () => {
+      const node = makeNode("ann", "annotation", {
+        sourceImage: "src", outputImage: "flattened", annotations: [{ id: "1" }],
+        overlayImage: "data:image/png;base64,ov", maskImage: "data:image/png;base64,mk",
+      });
+      const ctx = makeCtx(node, { getConnectedInputs: withImage("src") });
+
+      await executeAnnotation(ctx);
+
+      expect(mockRenderLayers).not.toHaveBeenCalled();
+    });
+
+    it("keeps whatever layers exist when rendering is not possible", async () => {
+      mockRenderLayers.mockResolvedValue(null);
+      const node = makeNode("ann", "annotation", { outputImage: null, overlayImage: "old", maskImage: "old" });
+      const ctx = makeCtx(node, { getConnectedInputs: withImage("new-image") });
+
+      await executeAnnotation(ctx);
+
+      const layerCall = (ctx.updateNodeData as ReturnType<typeof vi.fn>).mock.calls.find((c) => "overlayImage" in (c[1] as Record<string, unknown>));
+      expect(layerCall).toBeUndefined();
+    });
   });
 
   it("should do nothing when no images connected", async () => {

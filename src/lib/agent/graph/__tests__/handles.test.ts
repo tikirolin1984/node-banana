@@ -41,6 +41,8 @@ describe("getHandleType (port of the canvas rule)", () => {
     ["audio-0", "audio"],
     ["3d", "3d"],
     ["easeCurve", "easeCurve"],
+    ["overlay", "image"],
+    ["mask", "image"],
     ["first_frame", "image"],
     ["generic-input", null],
     ["reference", null],
@@ -82,15 +84,42 @@ describe("rendered handles", () => {
     expect(ids(getInputHandles(node("d", "generate3d", { inputSchema: schema }), []))).toEqual(["image-0", "text"]);
   });
 
-  it("nanoBanana renders image and prompt, plus a Comfy Router model's further image inputs", () => {
+  it("nanoBanana renders image and prompt, plus a multi-image model's further named image inputs", () => {
     const schema = [
       { name: "image", type: "image", label: "Garment" },
       { name: "mask", type: "image", label: "Mask" },
       { name: "prompt", type: "text", label: "Prompt" },
     ];
-    expect(ids(getInputHandles(node("g", "nanoBanana", { selectedModel: { provider: "fal" }, inputSchema: schema }), []))).toEqual(["image", "text"]);
+    // Any provider: a model with several image inputs gets a named socket for each
+    const fal = getInputHandles(node("g", "nanoBanana", { selectedModel: { provider: "fal" }, inputSchema: schema }), []);
+    expect(fal.map((h) => `${h.id}:${h.label}:${h.schemaName}`)).toEqual(["image:Garment:image", "image-1:Mask:mask", "text:Prompt:undefined"]);
+    // One image input: the static sockets (Comfy Router models stay named)
+    const single = [schema[0], schema[2]];
+    expect(ids(getInputHandles(node("g", "nanoBanana", { selectedModel: { provider: "fal" }, inputSchema: single }), []))).toEqual(["image", "text"]);
+    expect(ids(getInputHandles(node("g", "nanoBanana", { selectedModel: { provider: "gemini" }, inputSchema: schema }), []))).toEqual(["image", "image-1", "text"]);
     const comfy = getInputHandles(node("g", "nanoBanana", { selectedModel: { provider: "comfy" }, inputSchema: schema }), []);
     expect(comfy.map((h) => `${h.id}:${h.label}:${h.multi}`)).toEqual(["image:Garment:false", "image-1:Mask:false", "text:Prompt:false"]);
+  });
+
+  it("nanoBanana offers image-1… outputs after a multi-image run, and keeps one an edge still leaves from", () => {
+    const outs = (data: Record<string, unknown>, edges: Parameters<typeof getOutputHandles>[1] = []) =>
+      getOutputHandles(node("g", "nanoBanana", data), edges).map((h) => `${h.id}:${h.type}:${h.label}`);
+    expect(outs({})).toEqual(["image:image:Image"]);
+    expect(outs({ outputImageCount: 1 })).toEqual(["image:image:Image"]);
+    expect(outs({ outputImageCount: 3 })).toEqual(["image:image:Image", "image-1:image:Image 2", "image-2:image:Image 3"]);
+    expect(outs({}, [{ id: "e", source: "g", sourceHandle: "image-2", target: "t", targetHandle: "image" }])).toEqual([
+      "image:image:Image",
+      "image-1:image:Image 2",
+      "image-2:image:Image 3",
+    ]);
+  });
+
+  it("the canvas rules treat image-K outputs as image handles", () => {
+    expect(getHandleType("image-3")).toBe("image");
+    const nodes = [node("g", "nanoBanana", { outputImageCount: 3 }), node("t", "output")];
+    expect(isValidConnectionPort({ source: "g", sourceHandle: "image-2", target: "t", targetHandle: "image" }, nodes)).toBe(true);
+    const text = node("p", "prompt");
+    expect(isValidConnectionPort({ source: "g", sourceHandle: "image-2", target: "p", targetHandle: "text" }, [...nodes, text])).toBe(false);
   });
 
   it("labels handles as the node sockets do", () => {
@@ -221,6 +250,35 @@ describe("planConnection", () => {
     expect(plan(nodes, [], "i", "v")).toMatchObject({ ok: true, targetHandle: { id: "image-0" } });
   });
 
+  it("connects to a multi-image model's named sockets by id, label or schema name, and from image-K outputs", () => {
+    const schema = [
+      { name: "image_url", type: "image", label: "Image" },
+      { name: "mask_url", type: "image", label: "Mask" },
+      { name: "prompt", type: "text", label: "Prompt" },
+    ];
+    const nodes = [node("a", "imageInput"), node("b", "imageInput"), node("g", "nanoBanana", { selectedModel: { provider: "fal" }, inputSchema: schema, outputImageCount: 3 }), node("o", "output")];
+    expect(plan(nodes, [], "a", "g", undefined, "Mask")).toMatchObject({ ok: true, targetHandle: { id: "image-1" } });
+    expect(plan(nodes, [], "a", "g", undefined, "mask_url")).toMatchObject({ ok: true, targetHandle: { id: "image-1" } });
+    expect(plan(nodes, [], "a", "g", undefined, "image-1")).toMatchObject({ ok: true, targetHandle: { id: "image-1" } });
+    // Untargeted: the next free image socket
+    expect(plan(nodes, [edge("a", "image", "g", "image")], "b", "g")).toMatchObject({ ok: true, targetHandle: { id: "image-1" } });
+    // From an extra output
+    expect(plan(nodes, [], "g", "o", "image-2")).toMatchObject({ ok: true, sourceHandle: { id: "image-2" }, targetHandle: { id: "image" } });
+    const missing = plan(nodes, [], "g", "o", "image-5");
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error).toContain("image-2");
+  });
+
+  it("an edge from an extra output the node no longer renders is missing, not live", () => {
+    const withThree = graph([node("g", "nanoBanana", { outputImageCount: 3 }), node("o", "output")]);
+    const withOne = graph([node("g", "nanoBanana"), node("o", "output")]);
+    const e = edge("g", "image-2", "o", "image");
+    expect(edgeState(e, withThree, [e])).toBe("live");
+    // The canvas keeps the socket while the edge leaves from it, so it stays live
+    expect(edgeState(e, withOne, [e])).toBe("live");
+    expect(edgeState({ ...e, sourceHandle: "image-9" }, withThree, [e])).toBe("missing");
+  });
+
   it("refuses inputs the current model ignores", () => {
     const t2v = node("v", "generateVideo", { inputSchema: buildVeoInputSchema("veo-3.1/text-to-video") });
     const result = plan([node("i", "imageInput"), t2v], [], "i", "v");
@@ -343,5 +401,20 @@ describe("end nodes as sources (review C32)", () => {
     expect(error).toContain(`x (${name}) is an end node`);
     expect(error).toContain("Connect the node that feeds it");
     expect(error).not.toMatch(/\bremove it\b|remove_node/);
+  });
+});
+
+describe("annotation node handles", () => {
+  it("renders the image output plus Overlay and Mask, all image handles", () => {
+    const out = getOutputHandles(node("a", "annotation"), []);
+    expect(out.map((h) => `${h.id}:${h.type}:${h.label}`)).toEqual(["image:image:Image", "overlay:image:Overlay", "mask:image:Mask"]);
+  });
+
+  it("accepts overlay and mask as sources for an image input", () => {
+    const nodes = graph([node("a", "annotation"), node("g", "nanoBanana"), node("t", "prompt")]);
+    for (const handle of ["overlay", "mask"]) {
+      expect(isValidConnectionPort({ source: "a", sourceHandle: handle, target: "g", targetHandle: "image-1" }, nodes)).toBe(true);
+      expect(isValidConnectionPort({ source: "a", sourceHandle: handle, target: "g", targetHandle: "text" }, nodes)).toBe(false);
+    }
   });
 });

@@ -323,7 +323,7 @@ describe("agent end to end (scripted harness, real bridge, runtime, prompts and 
   });
 
   it("switches a generator to an OpenAI model found by search, as the store and the next turn see it", async () => {
-    // The OpenAI and Gemini catalogs and schemas are fixed: no request goes out.
+    // The OpenAI and Gemini catalogs and schemas are fixed; the only request is OpenAI's own model list (live discovery), which the curated list survives when it fails.
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
       throw new Error("no network in this test");
     });
@@ -381,7 +381,7 @@ describe("agent end to end (scripted harness, real bridge, runtime, prompts and 
       });
       await runPanelTurn(second.harness, [{ id: "u2", role: "user", parts: [{ type: "text", text: "Which model is it on?" }] }], keys);
       expect(second.turns).toHaveLength(1);
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(fetchSpy.mock.calls.map((call) => String(call[0])).filter((url) => url !== "https://api.openai.com/v1/models")).toEqual([]);
     } finally {
       fetchSpy.mockRestore();
     }

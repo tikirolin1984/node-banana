@@ -264,6 +264,23 @@ async function externalizeNodeMedia(
         outputImageRef = await saveImageAndGetId(d.outputImage, workflowPath, savedImageIds, "inputs");
         outputImage = null;
       }
+      // The overlay and mask layers follow the same pattern as the output image
+      let overlayImageRef = d.overlayImageRef;
+      let overlayImage = d.overlayImage;
+      if (d.overlayImageRef && isDataUrl(d.overlayImage)) {
+        overlayImage = null;
+      } else if (isDataUrl(d.overlayImage)) {
+        overlayImageRef = await saveImageAndGetId(d.overlayImage, workflowPath, savedImageIds, "inputs");
+        overlayImage = null;
+      }
+      let maskImageRef = d.maskImageRef;
+      let maskImage = d.maskImage;
+      if (d.maskImageRef && isDataUrl(d.maskImage)) {
+        maskImage = null;
+      } else if (isDataUrl(d.maskImage)) {
+        maskImageRef = await saveImageAndGetId(d.maskImage, workflowPath, savedImageIds, "inputs");
+        maskImage = null;
+      }
 
       newData = {
         ...d,
@@ -271,6 +288,10 @@ async function externalizeNodeMedia(
         sourceImageRef,
         outputImage,
         outputImageRef,
+        overlayImage,
+        overlayImageRef,
+        maskImage,
+        maskImageRef,
       };
       break;
     }
@@ -318,6 +339,33 @@ async function externalizeNodeMedia(
         }
       }
 
+      // Every image of a multi-image run (image-1, image-2… outputs), saved to
+      // generations by content. A run clears outputImageRefs, so refs present
+      // here belong to these images; the first reuses the output image's ref
+      // when it is the same picture. Externalised entries leave "" placeholders,
+      // like inputImages.
+      let outputImages = d.outputImages;
+      let outputImageRefs: string[] | undefined = d.outputImageRefs;
+      if (d.outputImages?.length) {
+        outputImages = [];
+        outputImageRefs = [];
+        for (let i = 0; i < d.outputImages.length; i++) {
+          const img = d.outputImages[i];
+          if (isDataUrl(img)) {
+            outputImageRefs[i] =
+              d.outputImageRefs?.[i] ||
+              (i === 0 && img === d.outputImage && outputImageRef
+                ? outputImageRef
+                : await saveImageAndGetId(img, workflowPath, savedImageIds, "generations"));
+            outputImages.push("");
+          } else {
+            outputImageRefs[i] = d.outputImageRefs?.[i] && !img ? d.outputImageRefs[i] : "";
+            outputImages.push(img);
+          }
+        }
+        if (outputImageRefs.every((ref) => !ref)) outputImageRefs = undefined;
+      }
+
       // Strip inline image data from imageHistory items (legacy bloat)
       // Each history item may carry a full base64 `image` field (~4.5MB each)
       // The `image` field isn't in the CarouselImageItem type but exists at runtime
@@ -354,6 +402,7 @@ async function externalizeNodeMedia(
         inputImageRefs: inputImageRefs.length > 0 ? inputImageRefs : undefined,
         outputImage,
         outputImageRef,
+        ...(outputImages ? { outputImages, outputImageRefs } : {}),
         imageHistory: cleanedHistory,
       };
       break;
@@ -1035,11 +1084,21 @@ async function hydrateNodeMedia(
       if (d.outputImageRef && !d.outputImage) {
         outputImage = await loadMediaById(d.outputImageRef, workflowPath, loadedMedia, "image");
       }
+      let overlayImage = d.overlayImage;
+      let maskImage = d.maskImage;
+      if (d.overlayImageRef && !d.overlayImage) {
+        overlayImage = await loadMediaById(d.overlayImageRef, workflowPath, loadedMedia, "image");
+      }
+      if (d.maskImageRef && !d.maskImage) {
+        maskImage = await loadMediaById(d.maskImageRef, workflowPath, loadedMedia, "image");
+      }
 
       newData = {
         ...d,
         sourceImage,
         outputImage,
+        ...(overlayImage !== undefined ? { overlayImage } : {}),
+        ...(maskImage !== undefined ? { maskImage } : {}),
       };
       break;
     }
@@ -1051,6 +1110,18 @@ async function hydrateNodeMedia(
 
       if (d.outputImageRef && !d.outputImage) {
         outputImage = await loadMediaById(d.outputImageRef, workflowPath, loadedMedia, "image");
+      }
+
+      // Hydrate the extra images of a multi-image run, index-aligned with their refs
+      let outputImages = d.outputImages;
+      if (d.outputImageRefs?.length && outputImages) {
+        outputImages = [...outputImages];
+        for (let i = 0; i < d.outputImageRefs.length; i++) {
+          const ref = d.outputImageRefs[i];
+          if (ref && !outputImages[i]) {
+            outputImages[i] = await loadMediaById(ref, workflowPath, loadedMedia, "image");
+          }
+        }
       }
 
       // Hydrate input images from refs
@@ -1067,6 +1138,7 @@ async function hydrateNodeMedia(
         ...d,
         inputImages,
         outputImage,
+        ...(outputImages ? { outputImages } : {}),
       };
       break;
     }

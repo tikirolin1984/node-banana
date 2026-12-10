@@ -71,8 +71,9 @@ describe("buildAgentSystemPrompt", () => {
     // then from 15k for the button covering only the workflow the reply ends in (Claude 15,099, Codex 15,293),
     // then from 15.15k for saving a workflow built from scratch (Claude 15,226, Codex 15,420),
     // then from 15.3k for looking at results with view_outputs (Claude 15,328, Codex 15,522);
-    // every run waiting for the Run button added 58 (Claude 15,386).
-    expect(prompt.length).toBeLessThan(15_400);
+    // every run waiting for the Run button added 58 (Claude 15,386),
+    // then from 15.4k for the annotation node's overlay and mask outputs (+74).
+    expect(prompt.length).toBeLessThan(15_500);
   });
 
   it("points at the chat's Run button, and teaches the open workflows and their tools", () => {

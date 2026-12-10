@@ -246,6 +246,14 @@ export interface NanoBananaNodeData extends BaseNodeData {
   inputPrompt: string | null;
   outputImage: string | null;
   outputImageRef?: string; // External image reference for storage optimization
+  /**
+   * Every image of the latest run when it produced more than one, in the
+   * provider's order (`outputImages[0]` is the run's first image). Undefined
+   * for single-image runs. Image K (K >= 1) leaves the node's `image-K` socket.
+   */
+  outputImages?: string[];
+  /** External references for `outputImages`, index-aligned ("" where an entry is kept inline). */
+  outputImageRefs?: string[];
   aspectRatio: AspectRatio;
   resolution: Resolution; // Only used by Nano Banana Pro
   model: ModelType;

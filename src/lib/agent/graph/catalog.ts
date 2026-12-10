@@ -35,6 +35,7 @@ import {
 } from "@/lib/llm/catalog";
 import { NODE_TITLES } from "@/lib/nodes/handles";
 import { GEMINI_OMNI_INPUTS, GEMINI_OMNI_MODELS, GEMINI_OMNI_PARAMETERS } from "@/lib/providers/geminiOmni";
+import { NB3_BACKGROUNDS, NB3_OUTPUT_FORMATS, NB3_TASKS, NB3_THINKING_LEVELS } from "@/lib/providers/nanoBanana3";
 import { buildVeoInputSchema } from "@/store/utils/modelSelection";
 import { MAX_GRID_DIMENSION, MIN_GRID_DIMENSION } from "@/store/utils/splitGridTemplate";
 
@@ -102,7 +103,7 @@ export interface NodeCatalogEntry {
 // Models the agent can set
 // ---------------------------------------------------------------------------
 
-export const ALL_RESOLUTIONS: readonly Resolution[] = ["512", "1K", "2K", "4K"];
+export const ALL_RESOLUTIONS: readonly Resolution[] = ["512", "1K", "2K", "4K", "8K"];
 
 export interface ImageModelSpec extends GeminiImageOptions {
   id: ModelType;
@@ -115,7 +116,7 @@ const IMAGE_MODEL_NOTES: Record<ModelType, string> = {
   "nano-banana": "Gemini 2.5 Flash Image: fast; no resolution setting.",
   "nano-banana-2": "Gemini 3.1 Flash Image: efficient, 512-4K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), Google and image search.",
   "nano-banana-2.1": "Nano Banana 2.1: Nano Banana 2's successor, more realistic, follows prompts and renders text better; 1K-4K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), Google and image search.",
-  "nano-banana-3": "Nano Banana 3: Google's newest image model (Dec 2026); 1K-8K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), transparent backgrounds, Google and image search.",
+  "nano-banana-3": `Nano Banana 3: Google's newest image model (Dec 2026), needs a paid Gemini API plan; 1K-8K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), Google and image search. Extra settings go in modelParameters: task (${NB3_TASKS.map((t) => t.id).join("|")}; ${NB3_TASKS.map((t) => `${t.id}: ${t.expected}`).join("; ")}), background (${NB3_BACKGROUNDS.join("|")}; transparent needs PNG), outputFormat (${NB3_OUTPUT_FORMATS.join("|")}), thinkingLevel (${NB3_THINKING_LEVELS.join("|")}). Its node has an image socket (up to 14 images) and a mask socket (image-1) for hard mask editing with exactly one image; upscale needs no prompt and takes resolution 2K|4K|8K.`,
   "nano-banana-2-lite": "Gemini 3.1 Flash Lite Image: cheapest, 1K only.",
   "nano-banana-pro": "Gemini 3 Pro Image: highest quality, 1K-4K, Google Search grounding. The default when the user has not saved another; leave model unset to keep theirs.",
 };
@@ -383,12 +384,16 @@ export const NODE_CATALOG: Record<NodeType, NodeCatalogEntry> = {
   annotation: {
     type: "annotation",
     displayName: title("annotation"),
-    purpose: "The user draws boxes, arrows and text over an image in an editor; outputs the annotated image.",
+    purpose: "The user draws boxes, arrows and text over an image in an editor; outputs the annotated image, an overlay of the marks and a mask of the areas.",
     inputs: [img("image", "Image")],
-    outputs: [img("image", "Image")],
+    outputs: [
+      img("image", "Image"),
+      img("overlay", "Overlay", { note: "Transparent layer with only the user's marks, the image's pixel size. For markup-guided edits (OpenAI)." }),
+      img("mask", "Mask", { note: "Black, white inside the rectangles, circles and freehand loops drawn (arrows and text are ignored), the image's pixel size. For mask edits." }),
+    ],
     settings: [],
     agentCreatable: true,
-    notes: ["Needs an image connected. The user opens the node to draw; you cannot draw."],
+    notes: ["Needs an image connected. The user opens the node to draw; you cannot draw. Overlay and mask stay empty until the user has applied the drawing (Done) or the node has run."],
     dataFields: [],
   },
   prompt: {
@@ -467,17 +472,20 @@ export const NODE_CATALOG: Record<NodeType, NodeCatalogEntry> = {
     displayName: title("nanoBanana"),
     purpose: "Generates an image from a prompt (text, required) and optional reference images (image, accepts many).",
     inputs: [
-      img("image", "Image", { multi: true, note: "optional reference/edit images, whatever the model; a ComfyUI (Comfy Router) model's further image inputs (a mask, a garment) get their own image-1, image-2… handles" }),
+      img("image", "Image", { multi: true, note: "optional reference/edit images, whatever the model; a model with several image inputs (a mask, a markup, a garment) gets one named handle each: image, image-1, image-2… in the model's order" }),
       txt("text", "Prompt", { note: "required" }),
     ],
-    outputs: [img("image", "Image")],
+    outputs: [
+      img("image", "Image"),
+      img("image-N", "Image N+1", { note: "only after a run returned several images: image-1 is the second, image-2 the third… (image is the first)" }),
+    ],
     settings: [
       { field: "model", kind: "model", description: `Any image model search_models finds for a provider the user has a key for: a Gemini id (${IMAGE_MODEL_IDS.join(", ")}) or another provider's (OpenAI, fal, Replicate, Kie, WaveSpeed, ComfyUI) as its exact id or {"provider": "...", "modelId": "..."}.`, default: "omit to use the user's saved default (nano-banana-pro if none)" },
       { field: "aspectRatio", kind: "enum", values: EXTENDED_ASPECT_RATIOS, description: `Output aspect ratio. 1:4, 1:8, 4:1 and 8:1 need ${imageModelsWith((m) => m.aspectRatios.includes("8:1"), "or")}.`, default: "omit to use the user's saved default (1:1 if none)" },
       { field: "resolution", kind: "enum", values: ALL_RESOLUTIONS, description: `${IMAGE_MODELS.filter((m) => m.resolutions.length > 0).map((m) => `${m.id}: ${m.resolutions.join("|")}`).join("; ")}; others have none.`, default: "omit to use the user's saved default (1K if none)" },
       { field: "useGoogleSearch", kind: "boolean", description: `Ground the image in Google Search (${imageModelsWith((m) => m.googleSearch)}).`, default: "false" },
       { field: "useImageSearch", kind: "boolean", description: `Use image search (${imageModelsWith((m) => m.imageSearch)} only).`, default: "false" },
-      { ...modelParametersSetting, description: `Other providers' models only (Gemini image models use the fields above). ${modelParametersSetting.description}` },
+      { ...modelParametersSetting, description: `Other providers' models, and nano-banana-3's own settings {task, background, outputFormat, thinkingLevel} (see its model note); other Gemini image models use the fields above. ${modelParametersSetting.description}` },
     ],
     agentCreatable: true,
     notes: [

@@ -33,6 +33,7 @@ import {
   ComfyAppNodeData,
   MatchMode,
 } from "@/types";
+import { nb3PromptOptional } from "@/lib/providers/nanoBanana3";
 
 /**
  * Return type for getConnectedInputs
@@ -81,9 +82,21 @@ export function getSourceOutput(
   } else if (sourceNode.type === "audioInput") {
     return { type: "audio", value: (sourceNode.data as AudioInputNodeData).audioFile };
   } else if (sourceNode.type === "annotation") {
-    return { type: "image", value: (sourceNode.data as AnnotationNodeData).outputImage };
+    // The overlay (only the marks) and mask (white inside drawn areas) leave
+    // from their own handles; any other handle is the flattened image.
+    const annotationData = sourceNode.data as AnnotationNodeData;
+    if (sourceHandle === "overlay") return { type: "image", value: annotationData.overlayImage ?? null };
+    if (sourceHandle === "mask") return { type: "image", value: annotationData.maskImage ?? null };
+    return { type: "image", value: annotationData.outputImage };
   } else if (sourceNode.type === "nanoBanana") {
     const nbData = sourceNode.data as NanoBananaNodeData;
+    // `image-K` is the run's Kth image; an edge to one the latest run did not
+    // return carries nothing (null) until a run produces it again.
+    const extraIndex = sourceHandle?.match(/^image-(\d+)$/)?.[1];
+    if (extraIndex !== undefined) {
+      const k = Number(extraIndex);
+      return { type: "image", value: k >= 1 ? nbData.outputImages?.[k] || null : nbData.outputImage };
+    }
     return { type: "image", value: nbData.outputImage };
   } else if (sourceNode.type === "generate3d") {
     const g3dData = sourceNode.data as Generate3DNodeData;
@@ -501,11 +514,16 @@ export function nodeReadinessPure(nodes: Pick<WorkflowNode, "id" | "type" | "dat
 
   for (const node of nodes) {
     switch (node.type) {
-      case "nanoBanana":
-        // Text required, image optional
-        if (!connected(node.id, (h) => isType(h, "text")))
+      case "nanoBanana": {
+        // Text required, image optional - except Nano Banana 3 tasks that run on an image alone (upscale…)
+        const nb = node.data as NanoBananaNodeData;
+        if (nb3PromptOptional(nb.selectedModel?.modelId ?? nb.model, nb.parameters)) {
+          if (!connected(node.id, (h) => isType(h, "image")))
+            readiness[node.id] = { hint: "needs an image", message: `Generate node "${node.id}" missing image input` };
+        } else if (!connected(node.id, (h) => isType(h, "text")))
           readiness[node.id] = { hint: "needs a prompt", message: `Generate node "${node.id}" missing text input` };
         break;
+      }
       case "generateVideo":
         // A prompt is not always required: video-to-video models need only a
         // video, image-to-video needs an image. Mirrors the executor, which
@@ -527,6 +545,24 @@ export function nodeReadinessPure(nodes: Pick<WorkflowNode, "id" | "type" | "dat
           readiness[node.id] = { hint: "needs an image", message: `Split Grid node "${node.id}" missing image input` };
         break;
     }
+  }
+
+  // An edge from a Generate Image output `image-K` that the node's latest run
+  // did not return: its target gets nothing there. Only a node that has run is
+  // judged; before its first run every output is still to come.
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const edge of edges) {
+    if (edge.data?.isLoop || readiness[edge.target]) continue;
+    const match = edge.sourceHandle?.match(/^image-(\d+)$/);
+    const source = byId.get(edge.source);
+    if (!match || source?.type !== "nanoBanana" || !byId.has(edge.target)) continue;
+    const k = Number(match[1]);
+    const data = source.data as NanoBananaNodeData;
+    if (k < 1 || !data.outputImage || (data.outputImages?.length ?? 1) > k) continue;
+    readiness[edge.target] = {
+      hint: "needs an image",
+      message: `Node "${edge.target}" is connected to image output ${k + 1} of Generate node "${edge.source}", which its last run did not produce`,
+    };
   }
   return readiness;
 }

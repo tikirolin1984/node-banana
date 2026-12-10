@@ -37,6 +37,21 @@ import {
   type SocketSpec,
 } from "./ui";
 import { Download, X } from "lucide-react";
+import { useShallow } from "zustand/shallow";
+import { extraImageOutputIndex, generateImageInputSockets, generateImageOutputSockets } from "./ui/imageSockets";
+import {
+  NB3_BACKGROUNDS,
+  NB3_INPUT_SCHEMA,
+  NB3_OUTPUT_FORMATS,
+  NB3_TASKS,
+  NB3_THINKING_LEVELS,
+  isNanoBanana3,
+  nb3ResolutionOptions,
+  nb3TaskOf,
+} from "@/lib/providers/nanoBanana3";
+
+const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
+const NB3_FORMAT_LABELS: Record<string, string> = { auto: "Auto", png: "PNG", jpeg: "JPEG" };
 
 const INPUT_SOCKETS: SocketSpec[] = [
   { id: "image", type: "image", label: "Image" },
@@ -70,25 +85,24 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
   // The clip follows the generated image's real proportions once it has
   // loaded; until then (and with no image) it follows the configured ratio.
   const [loadedAspect, setLoadedAspect] = useState<{ src: string; aspect: number } | null>(null);
-  // Comfy Router models can declare several image inputs (a mask, a garment);
-  // the first uses the fixed "image" socket and the rest get their own
-  // (`image-N` maps to the Nth image input in connectedInputs). Other
-  // providers keep the node's static image and prompt sockets.
-  const inputSockets = useMemo<SocketSpec[]>(() => {
-    if (nodeData.selectedModel?.provider !== "comfy") return INPUT_SOCKETS;
-    const images = (nodeData.inputSchema ?? []).filter((input) => input.type === "image");
-    if (images.length === 0) return INPUT_SOCKETS;
-    return [
-      ...images.map((input, index): SocketSpec => ({
-        id: index === 0 ? "image" : `image-${index}`,
-        type: "image",
-        label: input.label,
-        schemaName: input.name,
-        title: input.description || input.label,
-      })),
-      INPUT_SOCKETS[1],
-    ];
-  }, [nodeData.inputSchema, nodeData.selectedModel?.provider]);
+  // A model that declares several image inputs (a mask, a markup, a garment)
+  // gets a named socket for each: the first uses the fixed "image" socket and
+  // the rest `image-N`, which connectedInputs maps to the Nth image input.
+  // Models with one image input keep the node's static image and prompt sockets.
+  const inputSockets = useMemo<SocketSpec[]>(
+    () => generateImageInputSockets(nodeData.inputSchema, nodeData.selectedModel?.provider, INPUT_SOCKETS[1], INPUT_SOCKETS),
+    [nodeData.inputSchema, nodeData.selectedModel?.provider],
+  );
+
+  // A run that returned several images also offers `image-1`… outputs. Edges
+  // that still leave from one the last run did not return keep their socket.
+  const connectedOutputHandles = useWorkflowStore(
+    useShallow((state) => (state.edges ?? []).filter((edge) => edge.source === id && extraImageOutputIndex(edge.sourceHandle) !== null).map((edge) => edge.sourceHandle)),
+  );
+  const outputSockets = useMemo<SocketSpec[]>(
+    () => (data.outputImages || connectedOutputHandles.length > 0 ? generateImageOutputSockets(data.outputImages?.length ?? 0, connectedOutputHandles) : OUTPUT_SOCKETS),
+    [data.outputImages, connectedOutputHandles],
+  );
 
   // Register browse callback for floating header button
   useEffect(() => {
@@ -231,7 +245,8 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
         modelId: model,
         displayName: GEMINI_IMAGE_MODELS.find(m => m.value === model)?.label || model,
       };
-      updateNodeData(id, { selectedModel: newSelectedModel });
+      // Nano Banana 3 has a second image input (the mask): its schema names the sockets.
+      updateNodeData(id, { selectedModel: newSelectedModel, inputSchema: isNanoBanana3(model) ? NB3_INPUT_SCHEMA : [] });
     },
     [id, updateNodeData]
   );
@@ -259,6 +274,25 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
     [id, updateNodeData]
   );
 
+  // Nano Banana 3's own settings live in `parameters` (framing and search stay node fields).
+  const handleNb3Setting = useCallback(
+    (name: string, value: string) => {
+      const next: Record<string, unknown> = { ...(nodeData.parameters ?? {}), [name]: value };
+      // A transparent result needs PNG, and a JPEG can't be transparent: keep the pair valid.
+      if (name === "background" && value === "transparent" && next.outputFormat === "jpeg") next.outputFormat = "auto";
+      if (name === "outputFormat" && value === "jpeg" && next.background === "transparent") next.background = "auto";
+      const patch: Record<string, unknown> = { parameters: next };
+      if (name === "task") {
+        // Upscaling targets 2K, 4K or 8K: move off 1K rather than send a size it rejects.
+        const allowed = nb3ResolutionOptions(value as never);
+        if (!allowed.includes(nodeData.resolution)) patch.resolution = "2K";
+      }
+      updateNodeData(id, patch);
+    },
+    [id, nodeData.parameters, nodeData.resolution, updateNodeData]
+  );
+
+
   // Handle inputs loaded from schema
   // Read through a ref so the callback stays stable: it is a dependency of
   // ModelParameters' schema effect, and a new identity would refetch.
@@ -275,7 +309,7 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
   );
 
   const handleClearImage = useCallback(() => {
-    updateNodeData(id, { outputImage: null, status: "idle", error: null });
+    updateNodeData(id, { outputImage: null, outputImages: undefined, outputImageRefs: undefined, status: "idle", error: null });
   }, [id, updateNodeData]);
 
   const regenerateNode = useWorkflowStore((state) => state.regenerateNode);
@@ -330,7 +364,25 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
   // Use selectedModel.modelId for Gemini models, fallback to legacy model field
   const currentModelId = isGeminiProvider ? (nodeData.selectedModel?.modelId || nodeData.model) : null;
   const modelOptions = geminiImageOptions(currentModelId);
+  const isNb3 = isGeminiProvider && isNanoBanana3(currentModelId);
+  const nb3Params = (nodeData.parameters ?? {}) as Record<string, unknown>;
+  const nb3Task = nb3TaskOf(nb3Params);
+  const nb3Background = typeof nb3Params.background === "string" ? nb3Params.background : "auto";
+  const nb3Format = typeof nb3Params.outputFormat === "string" ? nb3Params.outputFormat : "auto";
+  const nb3Thinking = typeof nb3Params.thinkingLevel === "string" ? nb3Params.thinkingLevel : nb3Task.defaultThinking;
+  const resolutionOptions = isNb3 ? nb3ResolutionOptions(nb3Task) : modelOptions.resolutions;
   const supportsResolution = modelOptions.resolutions.length > 0;
+
+  // Keep the model's input schema in step with the model: Nano Banana 3's names its
+  // Image and Mask sockets, any other Gemini image model has plain sockets.
+  useEffect(() => {
+    if (!isGeminiProvider) return;
+    if (isNb3) {
+      if (!sameInputSchema(nodeData.inputSchema, NB3_INPUT_SCHEMA)) updateNodeData(id, { inputSchema: NB3_INPUT_SCHEMA });
+    } else if (nodeData.inputSchema?.length && sameInputSchema(nodeData.inputSchema, NB3_INPUT_SCHEMA)) {
+      updateNodeData(id, { inputSchema: [] });
+    }
+  }, [id, isGeminiProvider, isNb3, nodeData.inputSchema, updateNodeData]);
   const hasCarouselImages = (nodeData.imageHistory || []).length > 1;
 
   // Show toast when generation fails
@@ -355,7 +407,11 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
   }, [isGeminiProvider, currentModelId, nodeData.resolution]);
 
   const summaryValues = isGeminiProvider
-    ? [nodeData.aspectRatio || "1:1", supportsResolution ? nodeData.resolution || "2K" : null]
+    ? [
+        isNb3 && nb3Task.id !== "generate" ? nb3Task.label : null,
+        !isNb3 || nb3Task.aspect === "setting" ? nodeData.aspectRatio || "1:1" : null,
+        supportsResolution ? nodeData.resolution || "2K" : null,
+      ]
     : [];
 
   const hasSettings = Boolean(
@@ -382,25 +438,71 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
             onChange={handleModelChange}
             data-tutorial="generate-model-selector"
           />
-          <SelectField
-            label="Aspect ratio"
-            value={nodeData.aspectRatio || "1:1"}
-            options={modelOptions.aspectRatios}
-            onChange={handleAspectRatioChange}
-          />
+          {isNb3 && (
+            <>
+              <SelectField
+                label="Task"
+                hint={nb3Task.description}
+                value={nb3Task.id}
+                options={NB3_TASKS.map((task) => ({ value: task.id, label: task.label }))}
+                onChange={(value) => handleNb3Setting("task", value)}
+              />
+              <p className="text-[10px] leading-[1.35] text-neutral-500" data-testid="nb3-task-hint">
+                {nb3Task.description}
+              </p>
+            </>
+          )}
+          {(!isNb3 || nb3Task.aspect === "setting") && (
+            <SelectField
+              label="Aspect ratio"
+              value={nodeData.aspectRatio || "1:1"}
+              options={modelOptions.aspectRatios}
+              onChange={handleAspectRatioChange}
+            />
+          )}
           {supportsResolution && (
             <SelectField
               label="Resolution"
               value={nodeData.resolution || "2K"}
-              options={modelOptions.resolutions}
+              options={resolutionOptions}
               onChange={handleResolutionChange}
             />
           )}
-          {modelOptions.googleSearch && (
+          {modelOptions.googleSearch && (!isNb3 || nb3Task.tools) && (
             <CheckboxField label="Google Search" checked={nodeData.useGoogleSearch || false} onChange={handleGoogleSearchToggle} />
           )}
-          {modelOptions.imageSearch && (
+          {modelOptions.imageSearch && (!isNb3 || nb3Task.tools) && (
             <CheckboxField label="Image Search" checked={nodeData.useImageSearch || false} onChange={handleImageSearchToggle} />
+          )}
+          {isNb3 && nb3Task.background === "setting" && (
+            <SelectField
+              label="Background"
+              hint="Auto lets the model choose; Transparent returns an RGBA PNG; Opaque forces a solid background."
+              value={nb3Background}
+              options={NB3_BACKGROUNDS.map((value) => ({ value, label: titleCase(value) }))}
+              onChange={(value) => handleNb3Setting("background", value)}
+            />
+          )}
+          {isNb3 && nb3Task.format === "setting" && (
+            <SelectField
+              label="Format"
+              hint="Output format. Auto gives PNG for transparent results and JPEG otherwise."
+              value={nb3Format}
+              options={NB3_OUTPUT_FORMATS.map((value) => ({ value, label: NB3_FORMAT_LABELS[value] }))}
+              onChange={(value) => handleNb3Setting("outputFormat", value)}
+            />
+          )}
+          {isNb3 && nb3Task.thinking === "setting" && (
+            <SelectField
+              label="Thinking"
+              hint="Minimal is fastest; high helps dense layouts, many objects and layer splits."
+              value={nb3Thinking}
+              options={NB3_THINKING_LEVELS.map((value) => ({ value, label: titleCase(value) }))}
+              onChange={(value) => handleNb3Setting("thinkingLevel", value)}
+            />
+          )}
+          {isNb3 && !nb3Task.tools && (nodeData.useGoogleSearch || nodeData.useImageSearch) && (
+            <p className="text-[10px] leading-[1.35] text-neutral-500">Search grounding is off for this task.</p>
           )}
         </>
       )}
@@ -436,7 +538,7 @@ export function GenerateImageNode({ id, data, selected }: NodeProps<NanoBananaNo
       dataTutorial="generate-image-node"
       media={{ kind: "aspect", aspect: mediaAspect }}
       inputs={inputSockets}
-      outputs={OUTPUT_SOCKETS}
+      outputs={outputSockets}
       mediaClassName="group"
       gap={
         hasCarouselImages ? (

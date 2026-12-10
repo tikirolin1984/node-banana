@@ -21,6 +21,7 @@ import type { NodeExecutionContext } from "./types";
 import { resolveTextSourcesThroughRouters } from "@/store/utils/connectedInputs";
 import { parseTextToArray } from "@/utils/arrayParser";
 import { parseVarTags } from "@/utils/parseVarTags";
+import { renderAnnotationLayersForImage } from "@/utils/annotationRender";
 
 /**
  * Annotation node: receives upstream image as source, passes through if no annotations.
@@ -30,13 +31,29 @@ export async function executeAnnotation(ctx: NodeExecutionContext): Promise<void
   try {
     const { images } = getConnectedInputs(node.id);
     const image = images[0] || null;
+    const nodeData = node.data as AnnotationNodeData;
+    let passedThrough = false;
     if (image) {
-      const nodeData = node.data as AnnotationNodeData;
       updateNodeData(node.id, { sourceImage: image, sourceImageRef: undefined });
       // Pass through the image if no annotations exist, or if the previous
       // output was itself a pass-through of the old source image
       if (!nodeData.outputImage || nodeData.outputImage === nodeData.sourceImage) {
         updateNodeData(node.id, { outputImage: image, outputImageRef: undefined });
+        passedThrough = true;
+      }
+    }
+    // Overlay and mask are the image's natural size. Make them for a new
+    // pass-through image, and for workflows saved before they existed.
+    const base = image ?? nodeData.sourceImage ?? nodeData.outputImage;
+    if (base && (passedThrough || !nodeData.overlayImage || !nodeData.maskImage)) {
+      const layers = await renderAnnotationLayersForImage(base, nodeData.annotations ?? []);
+      if (layers) {
+        updateNodeData(node.id, {
+          overlayImage: layers.overlay,
+          overlayImageRef: undefined,
+          maskImage: layers.mask,
+          maskImageRef: undefined,
+        });
       }
     }
   } catch (err) {

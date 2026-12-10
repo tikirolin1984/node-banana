@@ -40,6 +40,11 @@ vi.mock("konva", () => {
   return { default: { Stage, Layer: Container, Image: Shape, Rect: Shape, Ellipse: Shape, Arrow: Shape, Line: Shape, Text: Shape, Transformer: Shape } };
 });
 
+const mockRenderLayers = vi.fn();
+vi.mock("@/utils/annotationRender", () => ({
+  renderAnnotationLayers: (...args: unknown[]) => mockRenderLayers(...args),
+}));
+
 const rectangle: AnnotationShape = {
   id: "shape-1",
   type: "rectangle",
@@ -121,6 +126,55 @@ describe("AnnotationModal recording", () => {
     vi.clearAllMocks();
     annotations = [rectangle];
     previousOutput = null;
+    mockRenderLayers.mockReturnValue({
+      width: 800,
+      height: 600,
+      overlay: "data:image/png;base64,overlay",
+      mask: "data:image/png;base64,mask",
+      overlayBytes: 10,
+      warnings: [],
+    });
+  });
+
+  it("stores the overlay and mask, rendered at the image's natural size, with the output", async () => {
+    await renderLoaded();
+
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(mockRenderLayers).toHaveBeenCalledExactlyOnceWith({ width: 800, height: 600, shapes: [rectangle] });
+    expect(mockUpdateNodeData).toHaveBeenCalledWith("ann-1", {
+      annotations: [rectangle],
+      outputImage: "data:image/png;base64,flattened",
+      outputImageRef: undefined,
+      overlayImage: "data:image/png;base64,overlay",
+      overlayImageRef: undefined,
+      maskImage: "data:image/png;base64,mask",
+      maskImageRef: undefined,
+    });
+  });
+
+  it("with nothing drawn still writes the (empty) layers", async () => {
+    annotations = [];
+    await renderLoaded();
+
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(mockRenderLayers).toHaveBeenCalledExactlyOnceWith({ width: 800, height: 600, shapes: [] });
+    expect(mockUpdateNodeData).toHaveBeenCalledWith("ann-1", expect.objectContaining({ overlayImage: "data:image/png;base64,overlay", maskImage: "data:image/png;base64,mask" }));
+  });
+
+  it("clears the layers and still applies the drawing when the layers cannot be rendered", async () => {
+    mockRenderLayers.mockImplementation(() => {
+      throw new Error("canvas too large");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await renderLoaded();
+
+    fireEvent.click(screen.getByText("Done"));
+
+    expect(mockUpdateNodeData).toHaveBeenCalledWith("ann-1", expect.objectContaining({ outputImage: "data:image/png;base64,flattened", overlayImage: null, maskImage: null }));
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("records the flattened image as an annotate edit when Done is pressed", async () => {

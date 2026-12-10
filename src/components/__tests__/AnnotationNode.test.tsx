@@ -31,6 +31,13 @@ vi.mock("@/store/annotationStore", () => ({
   },
 }));
 
+// Overlay/mask rendering needs a real canvas; the node only has to ask for it
+const mockRenderLayers = vi.fn();
+vi.mock("@/utils/annotationRender", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/annotationRender")>()),
+  renderAnnotationLayersForImage: (...args: unknown[]) => mockRenderLayers(...args),
+}));
+
 // Mock alert
 const mockAlert = vi.fn();
 
@@ -68,6 +75,7 @@ describe("AnnotationNode", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRenderLayers.mockResolvedValue(null);
 
     // Default mock implementation for workflow store
     mockUseWorkflowStore.mockImplementation((selector) => {
@@ -131,6 +139,62 @@ describe("AnnotationNode", () => {
 
       const outputHandle = container.querySelector('[data-handletype="image"][class*="source"]');
       expect(outputHandle).toBeInTheDocument();
+    });
+  });
+
+  describe("Overlay and mask outputs", () => {
+    it("has the image output plus Overlay and Mask outputs, all image handles", () => {
+      const { container } = render(
+        <TestWrapper>
+          <AnnotationNode {...createNodeProps()} />
+        </TestWrapper>
+      );
+      const ids = Array.from(container.querySelectorAll('[class*="source"][data-handleid]')).map((h) => h.getAttribute("data-handleid"));
+      expect(ids).toEqual(expect.arrayContaining(["image", "overlay", "mask"]));
+      for (const id of ["overlay", "mask"]) {
+        const handle = container.querySelector(`[class*="source"][data-handleid="${id}"]`);
+        expect(handle).toHaveAttribute("data-handletype", "image");
+      }
+    });
+
+    it("explains the outputs in tooltips", () => {
+      render(
+        <TestWrapper>
+          <AnnotationNode {...createNodeProps({ sourceImage: "data:image/png;base64,test" })} />
+        </TestWrapper>
+      );
+      expect(document.querySelector('[title^="Transparent layer with only your marks"]')).toBeInTheDocument();
+      expect(document.querySelector('[title^="White where you drew filled shapes"]')).toBeInTheDocument();
+    });
+
+    it("stores the rendered layers after an upload", async () => {
+      mockRenderLayers.mockResolvedValue({ overlay: "data:image/png;base64,ov", mask: "data:image/png;base64,mk", width: 1, height: 1, overlayBytes: 2, warnings: [] });
+      class MockFileReader {
+        onload: ((event: ProgressEvent<FileReader>) => void) | null = null;
+        readAsDataURL() {
+          setTimeout(() => this.onload?.({ target: { result: "data:image/png;base64,up" } } as ProgressEvent<FileReader>), 0);
+        }
+      }
+      vi.stubGlobal("FileReader", MockFileReader);
+      render(
+        <TestWrapper>
+          <AnnotationNode {...createNodeProps()} />
+        </TestWrapper>
+      );
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(fileInput, "files", { value: [new File(["x"], "x.png", { type: "image/png" })] });
+      fireEvent.change(fileInput);
+      await waitFor(() => {
+        expect(mockUpdateNodeData).toHaveBeenCalledWith("test-annotation-1", {
+          overlayImage: "data:image/png;base64,ov",
+          overlayImageRef: undefined,
+          maskImage: "data:image/png;base64,mk",
+          maskImageRef: undefined,
+        });
+      });
+      vi.unstubAllGlobals();
+      vi.stubGlobal("alert", mockAlert);
+      vi.stubGlobal("DataTransfer", MockDataTransfer);
     });
   });
 
@@ -340,6 +404,10 @@ describe("AnnotationNode", () => {
         sourceImageRef: undefined,
         outputImage: null,
         outputImageRef: undefined,
+        overlayImage: null,
+        overlayImageRef: undefined,
+        maskImage: null,
+        maskImageRef: undefined,
         annotations: [],
       });
     });
@@ -407,9 +475,16 @@ describe("AnnotationNode", () => {
           sourceImageRef: undefined,
           outputImage: null,
           outputImageRef: undefined,
+          overlayImage: null,
+          overlayImageRef: undefined,
+          maskImage: null,
+          maskImageRef: undefined,
           annotations: [],
         });
       });
+
+      // No marks yet: the layers are made for the new image and stored once rendered
+      expect(mockRenderLayers).toHaveBeenCalledWith("data:image/png;base64,uploadedImage", []);
 
       // Restore FileReader
       vi.unstubAllGlobals();

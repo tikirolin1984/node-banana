@@ -14,8 +14,9 @@
  */
 
 import { GEMINI_IMAGE_OPTIONS, ModelType, ProviderType } from "@/types";
-import { isOpenAIGptImage, openAIGptImageParameters } from "./openaiImages";
+import { isOpenAIGptImage, openAIGptImageParameters, openAIImageInputs } from "./openaiImages";
 import { isGeminiOmni, GEMINI_OMNI_PARAMETERS, GEMINI_OMNI_INPUTS } from "./geminiOmni";
+import { isNanoBanana3, nanoBanana3Parameters, NB3_INPUTS } from "./nanoBanana3";
 import { ModelParameter, ModelInput } from "./types";
 import { FalSchemaError, fetchFalInputSchema } from "./falSchema";
 import {
@@ -1202,26 +1203,21 @@ function getGeminiVideoSchema(modelId: string): ExtractedSchema | null {
 }
 
 /**
- * Get hardcoded schema for OpenAI image models.
- * OpenAI doesn't expose a schema discovery API for image generation models.
+ * Schema for OpenAI image models, built locally (OpenAI publishes no per-model
+ * schema). GPT Image 2.x ids, curated or only discovered, get that family's
+ * settings; any other image model (gpt-image-1, a future gpt-image-3 or a
+ * chatgpt-image-* alias) gets the generic legacy settings.
  */
 function getOpenAiSchema(modelId: string): ExtractedSchema {
+  const inputs: ModelInput[] = openAIImageInputs(modelId);
+  if (isOpenAIGptImage(modelId)) return { parameters: openAIGptImageParameters(modelId), inputs };
+  if (!/^(?:chatgpt-image|gpt-image)-/.test(modelId)) return { parameters: [], inputs: [] };
   const parameters: ModelParameter[] = [
     { name: "size", type: "string", description: "Output image size", enum: ["1024x1024", "1024x1536", "1536x1024", "auto"], default: "auto" },
     { name: "quality", type: "string", description: "Output quality level", enum: ["low", "medium", "high", "auto"], default: "auto" },
     { name: "background", type: "string", description: "Background type for generated image", enum: ["transparent", "opaque", "auto"], default: "auto" },
   ];
-  const inputs: ModelInput[] = [
-    { name: "prompt", type: "text", required: true, label: "Prompt" },
-    { name: "image", type: "image", required: false, label: "Image", isArray: true },
-  ];
-  const schemas: Record<string, ExtractedSchema> = {
-    "gpt-image-2": { parameters, inputs },
-    "gpt-image-1": { parameters, inputs },
-  };
-
-  if (isOpenAIGptImage(modelId)) return { parameters: openAIGptImageParameters(modelId), inputs };
-  return schemas[modelId] || { parameters: [], inputs: [] };
+  return { parameters, inputs };
 }
 
 /**
@@ -1244,6 +1240,9 @@ function getGeminiImageSchema(modelId: string): ExtractedSchema | null {
   if (options.imageSearch) {
     parameters.push({ name: "useImageSearch", type: "boolean", description: "Enable Image Search grounding", default: false });
   }
+
+  // Nano Banana 3 adds tasks, transparency, thinking and a mask input (Interactions API).
+  if (isNanoBanana3(modelId)) return { parameters: nanoBanana3Parameters(parameters), inputs: NB3_INPUTS };
 
   return {
     parameters,

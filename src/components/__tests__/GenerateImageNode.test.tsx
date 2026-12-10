@@ -508,21 +508,20 @@ describe("GenerateImageNode", () => {
     });
 
     describe("Static Handles (inputSchema does not affect handle count)", () => {
-      it("should always render exactly one image and one text input handle regardless of schema", () => {
+      it("should render exactly one image and one text input handle for a single-image schema", () => {
         const { container } = render(
           <TestWrapper>
             <GenerateImageNode {...createNodeProps({
               selectedModel: { provider: "fal", modelId: "video/frames", displayName: "Video Frames" },
               inputSchema: [
                 { name: "first_frame", type: "image", required: true, label: "First Frame" },
-                { name: "last_frame", type: "image", required: false, label: "Last Frame" },
                 { name: "prompt", type: "text", required: true, label: "Prompt" },
               ],
             })} />
           </TestWrapper>
         );
 
-        // Component uses static handles - always 1 image input and 1 text input
+        // One image input: the static handles - 1 image input and 1 text input
         const imageInputHandles = container.querySelectorAll('[data-handletype="image"][class*="target"]');
         expect(imageInputHandles.length).toBe(1);
 
@@ -586,6 +585,71 @@ describe("GenerateImageNode", () => {
         expect(imageHandles.map((h) => h.getAttribute("data-handleid"))).toEqual(["image", "image-1"]);
         expect(screen.getByText("Mask")).toBeInTheDocument();
         expect(container.querySelectorAll('[data-handletype="text"]').length).toBe(1);
+      });
+    });
+
+    describe("Named image inputs for any provider", () => {
+      const twoImages = [
+        { name: "image_url", type: "image" as const, required: true, label: "Image" },
+        { name: "mask_url", type: "image" as const, required: false, label: "Mask" },
+        { name: "markup", type: "image" as const, required: false, label: "Markup" },
+        { name: "prompt", type: "text" as const, required: true, label: "Prompt" },
+      ];
+
+      it.each(["fal", "replicate", "kie", "wavespeed", "openai"] as const)("gives a %s model with several image inputs a named socket for each", (provider) => {
+        const { container } = render(
+          <TestWrapper>
+            <GenerateImageNode {...createNodeProps({
+              selectedModel: { provider, modelId: "some/model", displayName: "Some Model" },
+              inputSchema: twoImages,
+            })} />
+          </TestWrapper>
+        );
+
+        const imageHandles = [...container.querySelectorAll('[data-handletype="image"][class*="target"]')];
+        expect(imageHandles.map((h) => h.getAttribute("data-handleid"))).toEqual(["image", "image-1", "image-2"]);
+        expect(screen.getByText("Mask")).toBeInTheDocument();
+        expect(screen.getByText("Markup")).toBeInTheDocument();
+        expect(container.querySelectorAll('[data-handletype="text"]').length).toBe(1);
+      });
+
+      it("keeps the static sockets for a model with one image input", () => {
+        const { container } = render(
+          <TestWrapper>
+            <GenerateImageNode {...createNodeProps({
+              selectedModel: { provider: "fal", modelId: "some/model", displayName: "Some Model" },
+              inputSchema: [twoImages[0], twoImages[3]],
+            })} />
+          </TestWrapper>
+        );
+        const imageHandles = [...container.querySelectorAll('[data-handletype="image"][class*="target"]')];
+        expect(imageHandles.map((h) => h.getAttribute("data-handleid"))).toEqual(["image"]);
+      });
+    });
+
+    describe("Extra image outputs", () => {
+      const sourceIds = (container: HTMLElement) =>
+        [...container.querySelectorAll('[data-handletype="image"][class*="source"]')].map((h) => h.getAttribute("data-handleid"));
+
+      it("offers only the image output after a single-image run", () => {
+        const { container } = render(
+          <TestWrapper>
+            <GenerateImageNode {...createNodeProps({ outputImage: "data:image/png;base64,a" })} />
+          </TestWrapper>
+        );
+        expect(sourceIds(container)).toEqual(["image"]);
+      });
+
+      it("offers image-1…image-(N-1) after a run that returned N images", () => {
+        const images = ["data:image/png;base64,a", "data:image/png;base64,b", "data:image/png;base64,c"];
+        const { container } = render(
+          <TestWrapper>
+            <GenerateImageNode {...createNodeProps({ outputImage: images[0], outputImages: images })} />
+          </TestWrapper>
+        );
+        expect(sourceIds(container)).toEqual(["image", "image-1", "image-2"]);
+        expect(screen.getByText("Image 2")).toBeInTheDocument();
+        expect(screen.getByText("Image 3")).toBeInTheDocument();
       });
     });
 

@@ -24,6 +24,8 @@ import { GenerationInput, ModelCapability } from "@/lib/providers/types";
 import { generateWithGemini, generateWithGeminiVideo } from "./providers/gemini";
 import { generateWithGeminiOmni } from "./providers/gemini-omni";
 import { isGeminiOmni } from "@/lib/providers/geminiOmni";
+import { generateWithGeminiNb3 } from "./providers/gemini-nb3";
+import { isNanoBanana3 } from "@/lib/providers/nanoBanana3";
 import { generateWithReplicate } from "./providers/replicate";
 import { generateWithFalQueue } from "./providers/fal";
 import { submitKieTask } from "./providers/kie";
@@ -181,7 +183,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Return first output
+      // Return every output (an image run may carry several)
       const output = result.outputs?.[0];
       if (!output?.data && !output?.url) {
         return NextResponse.json<GenerateResponse>(
@@ -190,7 +192,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      return buildMediaResponse(output);
+      return buildMediaResponse(result.outputs ?? [output]);
     }
 
     if (provider === "fal") {
@@ -256,7 +258,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Return first output
+      // Return every output (an image run may carry several)
       const output = result.outputs?.[0];
       if (!output?.data && !output?.url) {
         return NextResponse.json<GenerateResponse>(
@@ -265,7 +267,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      return buildMediaResponse(output);
+      return buildMediaResponse(result.outputs ?? [output]);
     }
 
     if (provider === "kie") {
@@ -412,7 +414,7 @@ export async function POST(request: NextRequest) {
         if (!output?.data && !output?.url) {
           return NextResponse.json<GenerateResponse>({ success: false, error: "No output in generation result" }, { status: 500 });
         }
-        return buildMediaResponse(output);
+        return buildMediaResponse(result.outputs ?? [output]);
       }
 
       // Submit task and return immediately — client polls for completion
@@ -505,7 +507,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Return first output
+      // Return every output (an image run may carry several)
       const output = result.outputs?.[0];
       if (!output?.data && !output?.url) {
         return NextResponse.json<GenerateResponse>(
@@ -514,7 +516,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      return buildMediaResponse(output);
+      return buildMediaResponse(result.outputs ?? [output]);
     }
 
     if (provider === "openai") {
@@ -590,7 +592,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Return first output
+      // Return every output (an image run may carry several)
       const output = result.outputs?.[0];
       if (!output?.data && !output?.url) {
         return NextResponse.json<GenerateResponse>(
@@ -599,7 +601,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      return buildMediaResponse(output, result.generation);
+      return buildMediaResponse(result.outputs ?? [output], result.generation);
     }
 
     // Default: Use Gemini
@@ -647,7 +649,39 @@ export async function POST(request: NextRequest) {
           { status: result.statusCode ?? 500 },
         );
       }
-      return buildMediaResponse(output);
+      return buildMediaResponse(result.outputs ?? [output]);
+    }
+
+    // Nano Banana 3 runs through the Interactions API (tasks, transparency, masks,
+    // several outputs); every other Gemini image model stays on generateContent.
+    if (isNanoBanana3(selectedModel?.modelId ?? model)) {
+      const result = await generateWithGeminiNb3({
+        requestId,
+        apiKey: geminiApiKey,
+        modelId: selectedModel?.modelId ?? model,
+        prompt: resolvedPrompt || "",
+        images: images || [],
+        // The node keeps framing and search beside its parameters; one bag for the provider.
+        parameters: {
+          ...(parameters || {}),
+          ...(aspectRatio ? { aspectRatio } : {}),
+          ...(resolution ? { resolution } : {}),
+          ...(useGoogleSearch !== undefined ? { useGoogleSearch } : {}),
+          ...(useImageSearch !== undefined ? { useImageSearch } : {}),
+        },
+        dynamicInputs: dynamicInputs || {},
+        signal: request.signal,
+      });
+      if (!result.success || !result.outputs?.length) {
+        return NextResponse.json<GenerateResponse>(
+          { success: false, error: result.error || "Nano Banana 3 returned no image", errorCode: result.errorCode, retryAfter: result.retryAfter },
+          {
+            status: result.statusCode ?? 500,
+            ...(result.retryAfter ? { headers: { "Retry-After": result.retryAfter } } : {}),
+          },
+        );
+      }
+      return buildMediaResponse(result.outputs, result.generation);
     }
 
     // Check if this is a Veo video model request
@@ -684,7 +718,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      return buildMediaResponse(output);
+      return buildMediaResponse(result.outputs ?? [output]);
     }
 
     return await generateWithGemini(

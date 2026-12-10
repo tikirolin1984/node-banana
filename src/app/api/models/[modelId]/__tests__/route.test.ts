@@ -992,6 +992,13 @@ describe("OpenAI GPT Image 2.5 schemas", () => {
       expect.objectContaining({ name: "output_format", enum: ["png", "jpeg", "webp"] }),
     ]));
     expect(data.inputs).toEqual(expect.arrayContaining([expect.objectContaining({ name: "image", isArray: true })]));
+    expect(data.inputs).toContainEqual(expect.objectContaining({ name: "markup", type: "image", required: false, label: "Markup overlay" }));
+  });
+
+  it("keeps one image input on models without markup", async () => {
+    const response = await GET(createMockSchemaRequest("gpt-image-1", "openai"), { params: Promise.resolve({ modelId: "gpt-image-1" }) });
+    const data = await response.json();
+    expect(data.inputs.filter((i: { type: string }) => i.type === "image").map((i: { name: string }) => i.name)).toEqual(["image"]);
   });
 
   it("does not expose 2.5 quality settings on older models", async () => {

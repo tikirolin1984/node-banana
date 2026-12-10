@@ -4,14 +4,16 @@ import { useState } from "react";
 import { OPENAI_IMAGE_SIZE_PRESETS, validateOpenAIImageSize } from "@/lib/providers/openaiImages";
 import { NumberField, SelectField } from "./ui/Field";
 
-export function OpenAIImageSizeField({ value, onChange }: {
+export function OpenAIImageSizeField({ value, outputFormat, onChange }: {
   value: string;
+  /** GIF frames follow looser size rules than stills. */
+  outputFormat?: unknown;
   onChange: (size: string) => void;
 }) {
   const [customSelected, setCustomSelected] = useState(false);
   const custom = customSelected || !OPENAI_IMAGE_SIZE_PRESETS.includes(value);
   const [width, height] = value.split("x").map(Number);
-  const error = validateOpenAIImageSize(value);
+  const error = validateOpenAIImageSize(value, outputFormat);
   const experimental = !error && width * height > 2560 * 1440;
 
   return <>

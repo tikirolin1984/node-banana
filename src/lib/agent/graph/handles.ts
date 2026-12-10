@@ -15,10 +15,11 @@
  * not render is committed but never drawn.
  */
 
-import type { HandleType, ModelInputDef, NodeType } from "@/types";
+import type { HandleType, ModelInputDef, NodeType, ProviderType } from "@/types";
 import type { WorkflowEdge } from "@/types/workflow";
 import { wouldCreateCycle as storeWouldCreateCycle } from "@/store/utils/executionUtils";
 import { schemaSockets } from "@/components/nodes/ui/schemaSockets";
+import { extraOutputCount, namedImageInputs } from "@/components/nodes/ui/imageSockets";
 import { appInputHandles } from "@/lib/comfy/nodeSchema";
 import type { ComfyAppDefinition } from "@/lib/comfy/types";
 import { normalizeKey, type AgentHandleType } from "./catalog";
@@ -88,6 +89,8 @@ export function getHandleType(handleId: string | null | undefined): HandleType |
   if (handleId === "video") return "video";
   if (handleId === "audio" || handleId.startsWith("audio")) return "audio";
   if (handleId === "image" || handleId === "text") return handleId;
+  // The annotation node's extra image outputs
+  if (handleId === "overlay" || handleId === "mask") return "image";
   if (handleId.includes("video")) return "video";
   if (handleId.startsWith("image-") || handleId.includes("image") || handleId.includes("frame")) return "image";
   if (handleId.startsWith("text-") || handleId === "prompt" || handleId === "negative_prompt" || handleId.includes("prompt")) return "text";
@@ -306,14 +309,19 @@ export function getInputHandles(node: GraphNodeLike, edges: readonly GraphEdgeLi
     case "promptConstructor":
       return [h("text", "text", "Text", true)];
     case "nanoBanana": {
-      // A Comfy Router model's further image inputs (a mask, a garment) get
-      // their own `image-N` sockets after the fixed "image" one, as the node
-      // renders them. Otherwise static sockets: every connected image is collected.
-      const provider = (node.data.selectedModel as { provider?: unknown } | null | undefined)?.provider;
-      const images = provider === "comfy" ? schemaOf(node).filter((input) => input.type === "image") : [];
-      if (images.length > 0) {
+      // A model with several image inputs (a mask, a markup, a garment) gets
+      // a named socket for each, after the fixed "image" one: `image-N` is the
+      // Nth image input of its schema, as the node renders them (see
+      // `namedImageInputs`). Otherwise static sockets: every connected image
+      // is collected.
+      const provider = (node.data.selectedModel as { provider?: ProviderType } | null | undefined)?.provider;
+      const images = namedImageInputs(schemaOf(node) as ModelInputDef[], provider);
+      if (images) {
         return [
-          ...images.map((input, index) => h(index === 0 ? "image" : `image-${index}`, "image", input.label ?? input.name, !!input.isArray)),
+          ...images.map((input, index) => ({
+            ...h(index === 0 ? "image" : `image-${index}`, "image", input.label ?? input.name, !!(input as SchemaInput).isArray),
+            schemaName: input.name,
+          })),
           h("text", "text", "Prompt"),
         ];
       }
@@ -388,9 +396,23 @@ export function getInputHandles(node: GraphNodeLike, edges: readonly GraphEdgeLi
 export function getOutputHandles(node: GraphNodeLike, edges: readonly GraphEdgeLike[]): NodeHandle[] {
   const h = (id: string, type: AgentHandleType, label: string): NodeHandle => ({ id, type, label, multi: true });
   switch (node.type) {
-    case "imageInput":
+    case "nanoBanana": {
+      // `image-1`… exist while the last run returned several images, and
+      // while an edge still leaves from one (then it carries nothing).
+      const connected = edges.filter((e) => e.source === node.id).map((e) => e.sourceHandle);
+      // The snapshot carries the run's image count (media never reaches the agent).
+      const produced = typeof node.data.outputImageCount === "number" ? node.data.outputImageCount : 0;
+      const extra = extraOutputCount(produced, connected);
+      return [
+        h("image", "image", "Image"),
+        ...Array.from({ length: extra }, (_, i) => h(`image-${i + 1}`, "image", `Image ${i + 2}`)),
+      ];
+    }
     case "annotation":
-    case "nanoBanana":
+      // Besides the flattened image: only the drawn marks on a transparent
+      // layer, and the black/white mask of the areas drawn.
+      return [h("image", "image", "Image"), h("overlay", "image", "Overlay"), h("mask", "image", "Mask")];
+    case "imageInput":
     case "glbViewer":
       return [h("image", "image", "Image")];
     case "videoFrameGrab":

@@ -145,7 +145,13 @@ function snapshotNode(node: WorkflowNode): AgentSnapshotNode {
     ...(size.estimated ? { heightEstimated: true as const } : {}),
     ...(typeof data.customTitle === "string" && data.customTitle ? { title: data.customTitle } : {}),
     ...(node.groupId ? { groupId: node.groupId } : {}),
-    data: pickAgentData(type, data),
+    data: {
+      ...pickAgentData(type, data),
+      // A Generate Image run that returned several images offers an output per image
+      ...(type === "nanoBanana" && Array.isArray(data.outputImages) && data.outputImages.length > 1
+        ? { outputImageCount: data.outputImages.length }
+        : {}),
+    },
     ...(content ? { content } : {}),
     ...(status ? { status } : {}),
     ...(error ? { error } : {}),

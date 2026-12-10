@@ -485,6 +485,22 @@ describe("/api/models route", () => {
 });
 
 describe("OpenAI GPT Image 2.5 catalogue", () => {
+  beforeEach(() => {
+    // Discovery is refused here, so the curated table serves; no request leaves the test.
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ error: { message: "no" } }, false, 403)) as unknown as typeof fetch;
+    catalogDir = fs.mkdtempSync(path.join(os.tmpdir(), "nb-route-openai-"));
+    process.env[CATALOG_DIR_ENV] = catalogDir;
+    resetCatalog();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    resetCatalog();
+    global.fetch = originalFetch;
+    delete process.env[CATALOG_DIR_ENV];
+    fs.rmSync(catalogDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
   it("lists both variants under OpenAI without a fabricated per-image price", async () => {
     const response = await GET(createMockGetRequest({ provider: "openai", search: "2.5" }, { "X-OpenAI-API-Key": "test-key" }));
     const data = await response.json();
@@ -494,6 +510,16 @@ describe("OpenAI GPT Image 2.5 catalogue", () => {
       expect(model.capabilities).toContain("image-to-image");
       expect(model.pricing).toBeUndefined();
     }
+    // The refused discovery is reported beside the curated list, not as a failure
+    expect(data.providers.openai).toMatchObject({ success: true, count: 2, error: expect.stringContaining("HTTP 403") });
+  });
+
+  it("adds a model OpenAI lists that the curated table lacks, with GPT Image 2.x settings", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: "gpt-image-2.7-sunburst" }, { id: "gpt-4o" }] })) as unknown as typeof fetch;
+    const { data } = await get({ provider: "openai", search: "2.7" }, { "X-OpenAI-API-Key": "test-key" });
+    expect(data.models).toMatchObject([{ id: "gpt-image-2.7-sunburst", name: "GPT Image 2.7 Sunburst", provider: "openai" }]);
+    expect(data.providers.openai.error).toBeUndefined();
+    expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].headers).toEqual({ Authorization: "Bearer test-key" });
   });
 });
 

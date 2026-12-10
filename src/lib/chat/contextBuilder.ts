@@ -16,8 +16,8 @@ import type {
  */
 const BINARY_FIELDS_BY_TYPE: Record<string, string[]> = {
   imageInput: ["image"],
-  annotation: ["sourceImage", "outputImage"],
-  nanoBanana: ["inputImages", "outputImage"],
+  annotation: ["sourceImage", "outputImage", "overlayImage", "maskImage"],
+  nanoBanana: ["inputImages", "outputImage", "outputImages"],
   generateVideo: ["inputImages", "outputVideo"],
   llmGenerate: ["inputImages"],
   splitGrid: ["sourceImage"],
@@ -41,8 +41,11 @@ const HISTORY_FIELDS = [
 const REF_FIELDS = [
   "imageRef",
   "outputImageRef",
+  "overlayImageRef",
+  "maskImageRef",
   "sourceImageRef",
   "inputImageRefs",
+  "outputImageRefs",
   "outputVideoRef",
 ];
 

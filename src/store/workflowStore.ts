@@ -4053,7 +4053,7 @@ const workflowStoreImpl: StateCreator<WorkflowStore> = (set, get) => ({
       // (e.g., workflow loaded from file dialog without directory context)
       const hasExistingRefs = currentNodes.some(node => {
         const data = node.data as Record<string, unknown>;
-        return data.imageRef || data.outputImageRef || data.sourceImageRef || data.inputImageRefs;
+        return data.imageRef || data.outputImageRef || data.sourceImageRef || data.inputImageRefs || data.outputImageRefs;
       });
 
       // If saving to a different directory than where refs point, clear refs
@@ -4152,16 +4152,17 @@ const workflowStoreImpl: StateCreator<WorkflowStore> = (set, get) => ({
           // String-valued ref fields and array-valued ref fields carried on the
           // various node types (imageRefs/videoRefs are the outputGallery plurals).
           const STRING_REF_FIELDS = [
-            'imageRef', 'sourceImageRef', 'outputImageRef', 'imageARef', 'imageBRef',
+            'imageRef', 'sourceImageRef', 'outputImageRef', 'overlayImageRef', 'maskImageRef', 'imageARef', 'imageBRef',
             'capturedImageRef', 'videoRef', 'outputVideoRef', 'audioFileRef', 'outputAudioRef',
           ] as const;
-          const ARRAY_REF_FIELDS = ['inputImageRefs', 'imageRefs', 'videoRefs'] as const;
+          const ARRAY_REF_FIELDS = ['inputImageRefs', 'imageRefs', 'videoRefs', 'outputImageRefs'] as const;
           // The media field each ref describes
           const MEDIA_FIELD_BY_REF: Record<string, string> = {
             imageRef: 'image', sourceImageRef: 'sourceImage', outputImageRef: 'outputImage',
+            overlayImageRef: 'overlayImage', maskImageRef: 'maskImage',
             imageARef: 'imageA', imageBRef: 'imageB', capturedImageRef: 'capturedImage',
             videoRef: 'video', outputVideoRef: 'outputVideo', audioFileRef: 'audioFile',
-            outputAudioRef: 'outputAudio', inputImageRefs: 'inputImages',
+            outputAudioRef: 'outputAudio', inputImageRefs: 'inputImages', outputImageRefs: 'outputImages',
             imageRefs: 'images', videoRefs: 'videos',
           };
           const savedNodesById = new Map(savedNodesSnapshot.map((node) => [node.id, node]));

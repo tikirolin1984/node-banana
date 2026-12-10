@@ -81,6 +81,51 @@ describe("ModelParameters", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("PNG or WebP");
   });
 
+  it("shows GIF frame settings only for GIF and the SVG author settings only for SVG on GPT Image 2.6", async () => {
+    const { openAIGptImageParameters } = await import("@/lib/providers/openaiImages");
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ parameters: openAIGptImageParameters("gpt-image-2.6-flare") }),
+    } as Response);
+    const props = { ...defaultProps, provider: "openai" as const, modelId: "gpt-image-2.6-flare" };
+    const { rerender } = render(<ModelParameters {...props} parameters={{ size: "auto", output_format: "png", frame_count: 9 }} />);
+    await screen.findByLabelText("Output Format");
+    for (const label of ["Frame Count", "Frame Duration (Ms)", "SVG Author Model", "SVG Reasoning Effort", "Compression"]) expect(screen.queryByLabelText(label)).toBeNull();
+    rerender(<ModelParameters {...props} parameters={{ size: "auto", output_format: "gif" }} />);
+    expect(screen.getByLabelText("Frame Count")).toBeInTheDocument();
+    expect(screen.getByLabelText("Frame Duration (Ms)")).toBeInTheDocument();
+    expect(screen.queryByLabelText("SVG Author Model")).toBeNull();
+    expect(screen.queryByLabelText("Compression")).toBeNull();
+    rerender(<ModelParameters {...props} parameters={{ size: "auto", output_format: "svg" }} />);
+    expect(screen.getByLabelText("SVG Author Model")).toBeInTheDocument();
+    expect(screen.getByLabelText("SVG Reasoning Effort")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Frame Count")).toBeNull();
+    rerender(<ModelParameters {...props} parameters={{ size: "auto", output_format: "svg", svg_reasoning_effort: "low" }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("author model");
+  });
+
+  it("shows the markup prompt hint for OpenAI models that take markup, and not for older ones", async () => {
+    const { openAIGptImageParameters } = await import("@/lib/providers/openaiImages");
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ parameters: openAIGptImageParameters("gpt-image-2.6-flare") }) } as Response);
+    const first = render(<ModelParameters {...defaultProps} provider="openai" modelId="gpt-image-2.6-flare" parameters={{ output_format: "png" }} />);
+    await screen.findByLabelText("Output Format");
+    expect(screen.getByText(/Markup edit: .*Recolor the object inside the red circle/)).toBeInTheDocument();
+    first.unmount();
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ parameters: openAIGptImageParameters("gpt-image-1") }) } as Response);
+    render(<ModelParameters {...defaultProps} provider="openai" modelId="gpt-image-1" parameters={{}} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(screen.queryByText(/Markup edit:/)).toBeNull();
+  });
+
+  it("never reuses a stored OpenAI schema from an older build", async () => {
+    localStorage.setItem("node-banana-schema-cache", JSON.stringify({ "openai:gpt-image-2.6-flare": { parameters: [{ name: "size", type: "string" }], inputs: [], timestamp: Date.now() } }));
+    const { openAIGptImageParameters } = await import("@/lib/providers/openaiImages");
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ parameters: openAIGptImageParameters("gpt-image-2.6-flare") }) } as Response);
+    render(<ModelParameters {...defaultProps} provider="openai" modelId="gpt-image-2.6-flare" parameters={{ output_format: "png" }} />);
+    await screen.findByLabelText("Output Format");
+    expect(fetch).toHaveBeenCalled();
+  });
+
   describe("Initial Rendering", () => {
     it("should fetch schema for Gemini provider", () => {
       (global.fetch as ReturnType<typeof vi.fn>).mockImplementation(

@@ -54,6 +54,7 @@ import {
   type ResolvedModel,
 } from "./models";
 import { validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
+import { NB3_APP_MODEL_ID, NB3_BACKGROUNDS, NB3_INPUT_SCHEMA, NB3_OUTPUT_FORMATS, NB3_TASK_IDS, NB3_THINKING_LEVELS, nb3ResolutionOptions, resolveNb3Settings } from "@/lib/providers/nanoBanana3";
 import type { ModelParameter } from "@/lib/providers/types";
 import {
   cloneJson,
@@ -413,6 +414,15 @@ function handleGenerateImage(run: FieldRun): void {
         out.patch.inputSchema = [];
         out.warnings.push(`${node.id} switched from ${selected?.displayName || currentProvider} (${currentProvider}) to ${resolved.label}; that model's parameters were cleared.`);
       }
+      // Nano Banana 3 names its Image and Mask sockets (its inputSchema); another Gemini model has plain sockets.
+      const staleSchema = Array.isArray(node.data.inputSchema) && node.data.inputSchema.length > 0;
+      if (resolved.id === NB3_APP_MODEL_ID) {
+        out.patch.inputSchema = cloneJson(NB3_INPUT_SCHEMA);
+        out.handlesMayChange = true;
+      } else if (staleSchema && currentProvider === "gemini") {
+        out.patch.inputSchema = [];
+        out.handlesMayChange = true;
+      }
     }
   }
 
@@ -429,7 +439,8 @@ function handleGenerateImage(run: FieldRun): void {
     return;
   }
   if (modelParameters.present) {
-    out.errors.push(`${label}: ${spec.label} (Gemini) has no modelParameters; its settings are aspectRatio, resolution, useGoogleSearch and useImageSearch.`);
+    if (spec.id === NB3_APP_MODEL_ID) applyNb3Parameters(run, modelParameters.value);
+    else out.errors.push(`${label}: ${spec.label} (Gemini) has no modelParameters; its settings are aspectRatio, resolution, useGoogleSearch and useImageSearch.`);
   }
 
   if (aspect.present) {
@@ -483,6 +494,65 @@ function handleGenerateImage(run: FieldRun): void {
   };
   searchFlag(googleSearch, "useGoogleSearch", spec.googleSearch, imageModelsWith((m) => m.googleSearch));
   searchFlag(imageSearch, "useImageSearch", spec.imageSearch, imageModelsWith((m) => m.imageSearch));
+}
+
+/** Nano Banana 3's own settings, as modelParameters names them → the node's parameter name and allowed values. */
+const NB3_SETTING_FIELDS: ReadonlyArray<{ name: string; aliases: string[]; values: readonly string[] }> = [
+  { name: "task", aliases: [], values: NB3_TASK_IDS },
+  { name: "background", aliases: [], values: NB3_BACKGROUNDS },
+  { name: "outputFormat", aliases: ["format", "output_format", "mimeType"], values: NB3_OUTPUT_FORMATS },
+  { name: "thinkingLevel", aliases: ["thinking", "thinking_level"], values: NB3_THINKING_LEVELS },
+];
+
+/** modelParameters for nano-banana-3: task, background, outputFormat, thinkingLevel (null resets one). */
+function applyNb3Parameters(run: FieldRun, raw: unknown): void {
+  const { node, out, label } = run;
+  const values = typeof raw === "string" ? parseJsonObject(raw) : raw;
+  if (!isRecord(values)) {
+    out.errors.push(`${label}: modelParameters must be an object, e.g. {"task": "upscale"}. Settings: ${NB3_SETTING_FIELDS.map((f) => `${f.name} (${f.values.join("|")})`).join(", ")}.`);
+    return;
+  }
+  const base = isRecord(out.patch.parameters) ? out.patch.parameters : isRecord(node.data.parameters) ? node.data.parameters : {};
+  if (out.patch.parameters === undefined && containsOmitted(base)) {
+    out.errors.push(`${label}: its current parameters are too large to edit safely here; ask the user to change them in the node.`);
+    return;
+  }
+  const next: Record<string, unknown> = cloneJson(base);
+  let failed = false;
+  for (const [key, value] of Object.entries(values)) {
+    const field = NB3_SETTING_FIELDS.find((f) => normalizeKey(f.name) === normalizeKey(key) || f.aliases.some((alias) => normalizeKey(alias) === normalizeKey(key)));
+    if (!field) {
+      out.errors.push(`${label}: nano-banana-3 has no parameter "${key}". Its modelParameters: ${NB3_SETTING_FIELDS.map((f) => `${f.name} (${f.values.join("|")})`).join(", ")}. Aspect ratio, resolution and the search switches are the node's own fields.`);
+      failed = true;
+      continue;
+    }
+    if (value === null) {
+      delete next[field.name];
+      out.changes.push(`${field.name} reset`);
+      continue;
+    }
+    const match = matchEnum(field.values, value);
+    if (match === undefined) {
+      out.errors.push(`${label}: ${field.name} must be one of: ${field.values.join(", ")} on nano-banana-3 (got ${formatValue(value)}).`);
+      failed = true;
+      continue;
+    }
+    next[field.name] = match;
+    out.changes.push(`${field.name}=${match}`);
+  }
+  if (failed) return;
+  const check = resolveNb3Settings(next);
+  if (!check.ok) {
+    out.errors.push(`${label}: ${check.error}`);
+    return;
+  }
+  out.patch.parameters = next;
+  // Upscale targets 2K, 4K or 8K only.
+  const resolution = typeof out.patch.resolution === "string" ? out.patch.resolution : typeof node.data.resolution === "string" ? node.data.resolution : undefined;
+  if (check.settings.task.id === "upscale" && resolution && !nb3ResolutionOptions("upscale").includes(resolution)) {
+    set(out, "resolution", "2K");
+    out.warnings.push(`${node.id}: upscale targets 2K, 4K or 8K; changed resolution ${resolution} to 2K.`);
+  }
 }
 
 // --- Generate Video -------------------------------------------------------

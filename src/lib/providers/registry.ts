@@ -6,7 +6,8 @@
  * GET /api/models, kept here so other server code (the in-app agent) can list
  * models with the same keys, caching, filtering and sorting as the route.
  *
- * Gemini, Kie.ai and OpenAI are static catalogs; Comfy Router offers its
+ * Gemini and Kie.ai are static catalogs; OpenAI is a curated table merged with
+ * live discovery (./openaiCatalog); Comfy Router offers its
  * bound models the Router currently serves (./comfyRouter/catalog); Replicate,
  * fal.ai and WaveSpeed come from the model catalog (./catalog): their lists
  * are fetched at once, each under its own deadline, kept on disk, served
@@ -19,7 +20,7 @@
  */
 
 import { ProviderType } from "@/types";
-import { OPENAI_GPT_IMAGE_MODELS } from "./openaiImages";
+import { OPENAI_CURATED_MODELS, getOpenAIModels } from "./openaiCatalog";
 import { GEMINI_OMNI_MODELS } from "./geminiOmni";
 import { ProviderModel, ModelCapability } from "./types";
 import { setCachedWaveSpeedSchemas, WaveSpeedApiSchema } from "./cache";
@@ -525,7 +526,7 @@ const GEMINI_IMAGE_MODELS: ProviderModel[] = [
   {
     id: "nano-banana-3",
     name: "Nano Banana 3",
-    description: "Google's newest image model (Dec 2026). Supports resolution control (1K/2K/4K/8K), Google Search and Image Search grounding, and up to 14 reference images. Paid Gemini API tier only.",
+    description: "Google's newest image model (Dec 2026): 1K-8K, up to 14 reference images, transparent PNGs, hard mask editing, upscaling to 2K/4K/8K, layered SVG, layer decomposition, object/instance segmentation, depth and surface normals, thinking levels, Google and Image Search grounding. Needs a paid Gemini API plan (no free tier).",
     provider: "gemini",
     capabilities: ["text-to-image", "image-to-image"],
     coverImage: undefined,
@@ -592,32 +593,7 @@ const GEMINI_VIDEO_MODELS: ProviderModel[] = [
   },
 ];
 
-// OpenAI image models (hardcoded - no public image model discovery API)
-// NOTE: `pricing.amount` is a flat per-run ESTIMATE. OpenAI image pricing varies
-// by size and quality; cost tracking treats this as an approximation.
-const OPENAI_IMAGE_MODELS: ProviderModel[] = [
-  ...OPENAI_GPT_IMAGE_MODELS,
-  {
-    id: "gpt-image-2",
-    name: "GPT Image 2",
-    description: "OpenAI's state-of-the-art image generation model (gpt-image-2). Best-in-class text rendering, photorealism, and precise editing. Supports text-to-image and image-to-image.",
-    provider: "openai",
-    capabilities: ["text-to-image", "image-to-image"],
-    coverImage: undefined,
-    pricing: { type: "per-run", amount: 0.05, currency: "USD" },
-    pageUrl: "https://platform.openai.com/docs/guides/images",
-  },
-  {
-    id: "gpt-image-1",
-    name: "GPT Image 1",
-    description: "OpenAI's gpt-image-1 model for high-quality image generation. Supports text-to-image and image-to-image with size, quality, and background controls.",
-    provider: "openai",
-    capabilities: ["text-to-image", "image-to-image"],
-    coverImage: undefined,
-    pricing: { type: "per-run", amount: 0.05, currency: "USD" },
-    pageUrl: "https://platform.openai.com/docs/guides/images",
-  },
-];
+// OpenAI image models: the curated table plus live discovery live in ./openaiCatalog
 
 // WaveSpeed models are now fetched dynamically from https://api.wavespeed.ai/api/v3/models
 
@@ -1323,7 +1299,7 @@ export function staticCatalogModels(provider: StaticCatalogProvider): ProviderMo
     case "kie":
       return [...KIE_MODELS];
     case "openai":
-      return [...OPENAI_IMAGE_MODELS];
+      return [...OPENAI_CURATED_MODELS];
     case "comfy":
       return comfyRouterBoundModels();
   }
@@ -1603,21 +1579,11 @@ export async function listModels(
     anyFromCache = true;
   }
 
-  // Add OpenAI models if included (hardcoded, no API call needed)
-  if (includeOpenai) {
-    // Filter by search query if provided
-    let openaiModels = OPENAI_IMAGE_MODELS;
-    if (searchQuery) {
-      openaiModels = filterModelsBySearch(openaiModels, searchQuery);
-    }
-    allModels.push(...openaiModels);
-    providerResults["openai"] = {
-      success: true,
-      count: openaiModels.length,
-      cached: true, // Hardcoded models are effectively "cached"
-    };
-    anyFromCache = true;
-  }
+  // Add OpenAI models if included: the curated table plus what /v1/models lists for the key.
+  // The request starts here and is awaited with the other providers' results below.
+  const openaiListing = includeOpenai && openaiKey ? getOpenAIModels(openaiKey, { refresh, timeoutMs: providerTimeoutMs }) : null;
+  // Reserves OpenAI's place in the result order; filled in once its listing arrives.
+  if (openaiListing) providerResults["openai"] = { success: true, count: 0 };
 
   // Add Comfy Router models if included: every bound model the Router serves (list cached ten minutes)
   if (includeComfy) {
@@ -1658,6 +1624,24 @@ export async function listModels(
       }
     })
   );
+
+  if (openaiListing) {
+    const listing = await openaiListing;
+    const openaiModels = searchQuery ? filterModelsBySearch(listing.models, searchQuery) : listing.models;
+    allModels.push(...openaiModels);
+    // A failed discovery still serves the curated list: success, with the error beside it.
+    providerResults["openai"] = {
+      success: true,
+      count: openaiModels.length,
+      cached: listing.cached,
+      fetchedAt: listing.fetchedAt,
+      stale: listing.stale,
+      refreshing: listing.refreshing,
+      ...(listing.error ? { error: listing.error } : {}),
+    };
+    if (listing.cached) anyFromCache = true;
+    else allFromCache = false;
+  }
 
   let failed = 0;
   for (const item of fetched) {

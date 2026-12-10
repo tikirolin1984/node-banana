@@ -106,6 +106,19 @@ export interface AnnotationNodeData extends BaseNodeData {
   annotations: AnnotationShape[];
   outputImage: string | null;
   outputImageRef?: string; // External image reference for storage optimization
+  /**
+   * Transparent PNG, the source image's natural size, holding only the drawn
+   * marks. Output handle "overlay". Null until the annotation is applied.
+   */
+  overlayImage?: string | null;
+  overlayImageRef?: string; // External image reference for storage optimization
+  /**
+   * Opaque black/white PNG, the source image's natural size: white inside the
+   * rectangles, circles and freehand loops, black elsewhere (arrows and text
+   * are ignored). Output handle "mask". Null until the annotation is applied.
+   */
+  maskImage?: string | null;
+  maskImageRef?: string; // External image reference for storage optimization
 }
 
 // Tool type for annotation editor

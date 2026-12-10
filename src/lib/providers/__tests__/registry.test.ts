@@ -117,8 +117,8 @@ describe("listModels", () => {
         a.provider !== b.provider ? a.provider.localeCompare(b.provider) : a.name.localeCompare(b.name)
       );
       expect(result.models.map((m) => `${m.provider}:${m.id}`)).toEqual(sorted.map((m) => `${m.provider}:${m.id}`));
-      // Only the Router's model list is asked for (cached ten minutes)
-      expect(fetchedUrls().every((url) => url.startsWith("https://api.comfy.org/v2/models"))).toBe(true);
+      // Only the Router's model list and OpenAI's (discovery; refused here, so the curated list serves) are asked for
+      expect(fetchedUrls().every((url) => url.startsWith("https://api.comfy.org/v2/models") || url === "https://api.openai.com/v1/models")).toBe(true);
     });
 
     it("ignores a Gemini key for listing (Gemini is listed either way)", async () => {

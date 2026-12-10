@@ -7,6 +7,7 @@
 import { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { fetchWithRetry } from "@/lib/providers/retry";
 import { validateMediaUrl } from "@/utils/urlValidation";
+import { kindOfExtension, mimeOfExtension, sniffExtension } from "@/utils/mediaSniff";
 import {
   getParameterTypesFromSchema,
   coerceParameterTypes,
@@ -255,51 +256,91 @@ export async function generateWithReplicate(
     };
   }
 
-  // Fetch the first output and convert to base64
-  const mediaUrl = outputUrls[0];
-
-  // Validate URL before fetching (SSRF protection)
-  const mediaUrlCheck = validateMediaUrl(mediaUrl);
-  if (!mediaUrlCheck.valid) {
-    console.error(`[API:${requestId}] Invalid media URL from Replicate: ${mediaUrl}`);
-    return { success: false, error: `Invalid media URL: ${mediaUrlCheck.error}` };
+  // Every output is returned (a model that makes several images lists them all),
+  // each validated before it is fetched (SSRF protection).
+  const mediaUrls = outputUrls.slice(0, MAX_OUTPUTS);
+  for (const mediaUrl of mediaUrls) {
+    const mediaUrlCheck = validateMediaUrl(mediaUrl);
+    if (!mediaUrlCheck.valid) {
+      console.error(`[API:${requestId}] Invalid media URL from Replicate: ${mediaUrl}`);
+      return { success: false, error: `Invalid media URL: ${mediaUrlCheck.error}` };
+    }
   }
 
-  // Check if this is a 3D model — return URL directly (GLB files are binary).
+  // Check if this is a 3D model — return URLs directly (GLB files are binary).
   // Short-circuit before fetching so we never download the potentially large GLB binary.
   const is3DModel = input.model.capabilities.some(c => c.includes("3d"));
   if (is3DModel) {
     console.log(`[API:${requestId}] SUCCESS - Returning 3D model URL`);
     return {
       success: true,
-      outputs: [
-        {
-          type: "3d",
-          data: "",
-          url: mediaUrl,
-        },
-      ],
+      outputs: mediaUrls.map(mediaUrl => ({ type: "3d" as const, data: "", url: mediaUrl })),
     };
   }
 
+  const fetched = await Promise.all(mediaUrls.map(mediaUrl => fetchReplicateOutput(requestId, mediaUrl, input)));
+  // The first output decides the run, as it always has; a later one that cannot be fetched is left out.
+  if (!fetched[0].success) return { success: false, error: fetched[0].error };
+  const outputs: NonNullable<GenerationOutput["outputs"]> = [];
+  fetched.forEach((result, index) => {
+    if (result.success) outputs.push(result.output);
+    else console.warn(`[API:${requestId}] Replicate output ${index + 1} of ${fetched.length} skipped: ${result.error}`);
+  });
+  return { success: true, outputs };
+}
+
+/** Replicate's models take up to ten images per run (number_of_images); this bounds a runaway list. */
+const MAX_OUTPUTS = 16;
+
+type FetchedOutput = { success: true; output: NonNullable<GenerationOutput["outputs"]>[number] } | { success: false; error: string };
+
+/**
+ * The MIME type of a fetched output. The response header is used when it names
+ * concrete media and the bytes do not contradict it (a header of image/png on a
+ * GIF, or image/jpg, is corrected); a missing or generic header
+ * (application/octet-stream, text/xml) is replaced by what the bytes, then the
+ * URL's extension, say, so SVG and GIF results keep their type. Without any
+ * evidence it stays image/png, as before.
+ */
+function outputContentType(header: string | null, bytes: Uint8Array, mediaUrl: string): string {
+  const declared = (header || "").split(";")[0].trim().toLowerCase();
+  const concrete = declared.startsWith("audio/") || declared.startsWith("video/") || declared.startsWith("image/");
+  const sniffed = sniffExtension(bytes);
+  const sniffedMime = sniffed ? mimeOfExtension(sniffed) : null;
+  if (concrete) {
+    // Only a still-image header is second-guessed: a video/audio container's family is ambiguous (mp4 vs m4a)
+    if (declared.startsWith("image/") && sniffed && kindOfExtension(sniffed) === "image" && sniffedMime && sniffedMime !== declared) return sniffedMime;
+    return header!;
+  }
+  if (sniffedMime) return sniffedMime;
+  let extension: string | undefined;
+  try {
+    extension = /\.([a-z0-9]{2,5})$/i.exec(new URL(mediaUrl).pathname)?.[1]?.toLowerCase();
+  } catch {
+    // validateMediaUrl already accepted it; an odd URL just has no extension to read.
+  }
+  const fromUrl = extension === "jpeg" ? mimeOfExtension("jpg") : extension ? mimeOfExtension(extension) : null;
+  return fromUrl || header || "image/png";
+}
+
+async function fetchReplicateOutput(requestId: string, mediaUrl: string, input: GenerationInput): Promise<FetchedOutput> {
   console.log(`[API:${requestId}] Fetching output from: ${mediaUrl.substring(0, 80)}...`);
   const mediaResponse = await fetch(mediaUrl);
 
   if (!mediaResponse.ok) {
-    return {
-      success: false,
-      error: `Failed to fetch output: ${mediaResponse.status}`,
-    };
+    return { success: false, error: `Failed to fetch output: ${mediaResponse.status}` };
   }
 
-  // Determine MIME type from response
-  const contentType = mediaResponse.headers.get("content-type") || "image/png";
+  const mediaArrayBuffer = await mediaResponse.arrayBuffer();
+  const mediaBytes = new Uint8Array(mediaArrayBuffer);
+  // Determine MIME type from response, checked against the bytes
+  const rawContentType = mediaResponse.headers.get("content-type");
+  const contentType = outputContentType(rawContentType, mediaBytes, mediaUrl);
   const isVideo = contentType.startsWith("video/");
   const isConcreteMedia = contentType.startsWith("audio/") || contentType.startsWith("video/") || contentType.startsWith("image/");
   const isAudio = contentType.startsWith("audio/") ||
     (!isConcreteMedia && input.model.capabilities.some(c => c.includes("audio")));
 
-  const mediaArrayBuffer = await mediaResponse.arrayBuffer();
   const mediaSizeBytes = mediaArrayBuffer.byteLength;
   const mediaSizeMB = mediaSizeBytes / (1024 * 1024);
 
@@ -308,16 +349,7 @@ export async function generateWithReplicate(
   // For very large videos (>20MB), return URL only (data left empty for consumers)
   if (isVideo && mediaSizeMB > 20) {
     console.log(`[API:${requestId}] SUCCESS - Returning URL for large video`);
-    return {
-      success: true,
-      outputs: [
-        {
-          type: "video",
-          data: "",
-          url: mediaUrl,
-        },
-      ],
-    };
+    return { success: true, output: { type: "video", data: "", url: mediaUrl } };
   }
 
   const mediaBase64 = Buffer.from(mediaArrayBuffer).toString("base64");
@@ -325,28 +357,9 @@ export async function generateWithReplicate(
   if (isAudio) {
     const audioContentType = contentType.startsWith("audio/") ? contentType : "audio/mpeg";
     console.log(`[API:${requestId}] SUCCESS - Returning audio`);
-    return {
-      success: true,
-      outputs: [
-        {
-          type: "audio",
-          data: `data:${audioContentType};base64,${mediaBase64}`,
-          url: mediaUrl,
-        },
-      ],
-    };
+    return { success: true, output: { type: "audio", data: `data:${audioContentType};base64,${mediaBase64}`, url: mediaUrl } };
   }
 
   console.log(`[API:${requestId}] SUCCESS - Returning ${isVideo ? "video" : "image"}`);
-
-  return {
-    success: true,
-    outputs: [
-      {
-        type: isVideo ? "video" : "image",
-        data: `data:${contentType};base64,${mediaBase64}`,
-        url: mediaUrl,
-      },
-    ],
-  };
+  return { success: true, output: { type: isVideo ? "video" : "image", data: `data:${contentType};base64,${mediaBase64}`, url: mediaUrl } };
 }

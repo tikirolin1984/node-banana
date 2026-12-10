@@ -288,6 +288,8 @@ const getHandleType = (handleId: string | null | undefined): "image" | "text" | 
   if (handleId === "video") return "video";
   if (handleId === "audio" || handleId.startsWith("audio")) return "audio";
   if (handleId === "image" || handleId === "text") return handleId;
+  // Annotation node's extra image outputs
+  if (handleId === "overlay" || handleId === "mask") return "image";
   // Dynamic handles - check naming patterns (including indexed: text-0, image-0)
   if (handleId.includes("video")) return "video";
   if (handleId.startsWith("image-") || handleId.includes("image") || handleId.includes("frame")) return "image";
@@ -1072,7 +1074,10 @@ export function WorkflowCanvas() {
 
           // Check if this node actually has the same output handle type
           const nodeHandles = getNodeHandles(node.type || "");
-          if (!nodeHandles.outputs.includes(connection.sourceHandle as string)) {
+          const hasSameOutput =
+            nodeHandles.outputs.includes(connection.sourceHandle as string) ||
+            (node.type === "annotation" && (connection.sourceHandle === "overlay" || connection.sourceHandle === "mask"));
+          if (!hasSameOutput) {
             // This node doesn't have the same output handle type, skip it
             return;
           }

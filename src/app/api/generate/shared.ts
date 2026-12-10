@@ -19,7 +19,39 @@ export const clearFalInputMappingCache = _clearFalInputMappingCache;
  * Build the final NextResponse for a completed generation output.
  * Shared by the synchronous generate route and the async poll route.
  */
-export function buildMediaResponse(output: { type: string; data: string; url?: string }, generation?: ImageGenerationMetadata): NextResponse {
+type MediaOutput = { type: string; data: string; url?: string };
+
+/** An image output's payload: its data URL, or the URL a provider returned instead. */
+function imagePayload(output: MediaOutput): string {
+  return output.data || output.url || "";
+}
+
+/**
+ * Same as `buildMediaResponse`, taking every output of the run. Video, audio
+ * and 3D answers carry only the first output; an image answer carries all
+ * image outputs in order as `images` (`image` stays the first, for older
+ * clients). Pass the whole `result.outputs` array rather than `outputs[0]`.
+ */
+export function buildMediaResponse(output: MediaOutput | readonly MediaOutput[], generation?: ImageGenerationMetadata): NextResponse {
+  const outputs: readonly MediaOutput[] = Array.isArray(output) ? output : [output as MediaOutput];
+  const first = outputs[0] as MediaOutput;
+  if (first.type !== "3d" && first.type !== "video" && first.type !== "audio") {
+    const images = outputs
+      .filter((o) => o.type !== "3d" && o.type !== "video" && o.type !== "audio")
+      .map(imagePayload)
+      .filter((image) => image.length > 0);
+    return NextResponse.json<GenerateResponse>({
+      success: true,
+      image: images[0] ?? first.data,
+      ...(images.length > 0 ? { images } : {}),
+      ...(generation ? { generation } : {}),
+      contentType: "image",
+    });
+  }
+  return buildSingleMediaResponse(first);
+}
+
+function buildSingleMediaResponse(output: MediaOutput): NextResponse {
   if (output.type === "3d") {
     return NextResponse.json<GenerateResponse>({
       success: true,
@@ -48,10 +80,5 @@ export function buildMediaResponse(output: { type: string; data: string; url?: s
     });
   }
 
-  return NextResponse.json<GenerateResponse>({
-    success: true,
-    image: output.data,
-    ...(generation ? { generation } : {}),
-    contentType: "image",
-  });
+  return buildMediaResponse(output);
 }

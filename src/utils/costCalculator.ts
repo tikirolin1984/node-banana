@@ -66,6 +66,22 @@ export function calculateGenerationCost(model: ModelType, resolution: Resolution
   return priceAt(model, resolution);
 }
 
+/** Input image tokens at $1.50 per 1M: direct upsampling bills 1,120 per input image. */
+const NB3_UPSCALE_INPUT_COST = (1120 * 1.5) / 1_000_000;
+
+/**
+ * Estimated cost of one Nano Banana 3 run, from the published prices: each
+ * returned image at the requested tier ($0.0336 1K, $0.0504 2K, $0.113 4K,
+ * $0.3402 8K), plus the 1,120 input tokens per image of an upscale. Upscale
+ * bills the decoded output tier, capped at the requested one, so this is the
+ * ceiling; thinking tokens and search queries are not included.
+ */
+export function estimateNanoBanana3Cost(options: { resolution?: string; images: number; upscaleInputs?: number }): number {
+  const tier = (["512", "1K", "2K", "4K", "8K"] as const).find((value) => value === options.resolution) ?? "1K";
+  const total = Math.max(0, options.images) * priceAt("nano-banana-3", tier) + Math.max(0, options.upscaleInputs ?? 0) * NB3_UPSCALE_INPUT_COST;
+  return Math.round(total * 1e6) / 1e6;
+}
+
 /**
  * Pricing info for external provider models
  */

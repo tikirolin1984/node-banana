@@ -442,3 +442,132 @@ describe("OpenAI generation usage and history", () => {
     expect(ctx.addIncurredCost).toHaveBeenCalledExactlyOnceWith(0.05);
   });
 });
+
+describe("multi-image runs", () => {
+  const imgs = ["data:image/png;base64,one", "data:image/png;base64,two", "data:image/png;base64,three"];
+  const recorder = () => {
+    let n = 0;
+    return vi.fn().mockImplementation(() => ({ assetId: `asset-${++n}`, done: Promise.resolve({ asset: {} }) }));
+  };
+  const completeCall = (ctx: NodeExecutionContext) =>
+    (ctx.updateNodeData as ReturnType<typeof vi.fn>).mock.calls.find(
+      (c: unknown[]) => (c[1] as Record<string, unknown>).status === "complete",
+    )?.[1] as Record<string, unknown>;
+
+  it("keeps every image on the node: outputImage is the first, outputImages all of them", async () => {
+    const node = makeNode();
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    const ctx = makeCtx(node);
+    await executeNanoBanana(ctx);
+
+    const complete = completeCall(ctx);
+    expect(complete.outputImage).toBe(imgs[0]);
+    expect(complete.outputImages).toEqual(imgs);
+    expect(complete).toHaveProperty("outputImageRefs", undefined);
+  });
+
+  it("records every image to the asset library under the same run, and counts the cost once", async () => {
+    const node = makeNode({ selectedModel: { provider: "fal", modelId: "m", displayName: "M", pricing: { amount: 0.2 } } });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    const recordAsset = recorder();
+    const assetRun = { runId: "run-1", workflowId: "w", workflowName: null, projectDir: null, startedAt: 1 };
+    const ctx = makeCtx(node, { recordAsset, assetRun });
+    await executeNanoBanana(ctx);
+
+    expect(recordAsset).toHaveBeenCalledTimes(3);
+    expect(recordAsset.mock.calls.map((c) => c[0].media)).toEqual(imgs);
+    expect(recordAsset.mock.calls.map((c) => c[0].cost)).toEqual([{ amount: 0.2, currency: "USD", estimated: true }, undefined, undefined]);
+    expect(ctx.addIncurredCost).toHaveBeenCalledExactlyOnceWith(0.2);
+    expect(ctx.addToGlobalHistory).toHaveBeenCalledTimes(3);
+  });
+
+  it("puts every image into the carousel as consecutive entries, the first selected", async () => {
+    const old = { id: "old", assetId: "asset-old", timestamp: 1, prompt: "p", aspectRatio: "1:1", model: "m" };
+    const node = makeNode({ imageHistory: [old] });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    const ctx = makeCtx(node, { recordAsset: recorder() });
+    await executeNanoBanana(ctx);
+
+    const complete = completeCall(ctx);
+    const history = complete.imageHistory as Array<{ id: string; assetId: string }>;
+    expect(history.map((h) => h.assetId)).toEqual(["asset-1", "asset-2", "asset-3", "asset-old"]);
+    expect(new Set(history.map((h) => h.id)).size).toBe(4);
+    expect(complete.selectedHistoryIndex).toBe(0);
+  });
+
+  it("saves each image to the generations folder when there is no library", async () => {
+    const node = makeNode();
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+    const ctx = makeCtx(node, { generationsPath: "/proj/generations" });
+    await executeNanoBanana(ctx);
+
+    const saves = mockFetch.mock.calls.filter((c) => c[0] === "/api/save-generation").map((c) => JSON.parse(c[1].body));
+    expect(saves.map((s) => s.image)).toEqual(imgs);
+    expect(new Set(saves.map((s) => s.imageId)).size).toBe(3);
+    expect(completeCall(ctx).imageHistory).toHaveLength(3);
+  });
+
+  it("caps a run at 16 images", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => `data:image/png;base64,${i}`);
+    const node = makeNode();
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: many[0], images: many }) });
+    const ctx = makeCtx(node);
+    await executeNanoBanana(ctx);
+    expect((completeCall(ctx).outputImages as string[]).length).toBe(16);
+  });
+
+  it("sends an extra gallery edge its own image", async () => {
+    const node = makeNode();
+    const gallery = { id: "gal-1", type: "outputGallery", data: {} } as WorkflowNode;
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    const ctx = makeCtx(node, {
+      getEdges: vi.fn().mockReturnValue([{ id: "e", source: "gen-1", sourceHandle: "image-2", target: "gal-1" }]),
+      getNodes: vi.fn().mockReturnValue([node, gallery]),
+    });
+    await executeNanoBanana(ctx);
+    expect(ctx.appendOutputGalleryImage).toHaveBeenCalledExactlyOnceWith("gal-1", imgs[2]);
+  });
+
+  it("clears the extra images when a later run returns one", async () => {
+    const node = makeNode({ outputImages: imgs, outputImage: imgs[0] });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: "data:image/png;base64,solo", images: ["data:image/png;base64,solo"] }) });
+    const ctx = makeCtx(node);
+    await executeNanoBanana(ctx);
+    const complete = completeCall(ctx);
+    expect(complete.outputImage).toBe("data:image/png;base64,solo");
+    expect(complete.outputImages).toBeUndefined();
+    expect(complete).toHaveProperty("outputImages");
+    expect(ctx.addToGlobalHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("an answer with only `image` (the legacy Gemini path) behaves as a single-image run", async () => {
+    const node = makeNode();
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0] }) });
+    const recordAsset = recorder();
+    const ctx = makeCtx(node, { recordAsset });
+    await executeNanoBanana(ctx);
+    expect(recordAsset).toHaveBeenCalledTimes(1);
+    const complete = completeCall(ctx);
+    expect(complete.outputImages).toBeUndefined();
+    expect(complete.imageHistory).toHaveLength(1);
+  });
+
+  it("forwards named image inputs to /api/generate in dynamicInputs, for any provider", async () => {
+    const node = makeNode({ selectedModel: { provider: "fal", modelId: "m", displayName: "M" } });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: [imgs[0]] }) });
+    const ctx = makeCtx(node, {
+      getConnectedInputs: vi.fn().mockReturnValue({
+        images: ["data:image/png;base64,src", "data:image/png;base64,mask"],
+        videos: [],
+        audio: [],
+        text: "test prompt",
+        dynamicInputs: { image_url: "data:image/png;base64,src", mask_url: "data:image/png;base64,mask", prompt: "test prompt" },
+        easeCurve: null,
+      }),
+    });
+    await executeNanoBanana(ctx);
+    const sent = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(sent.dynamicInputs).toEqual({ image_url: "data:image/png;base64,src", mask_url: "data:image/png;base64,mask" });
+  });
+});

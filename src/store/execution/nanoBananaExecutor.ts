@@ -14,6 +14,7 @@ import type {
   SelectedModel,
 } from "@/types";
 import { isOpenAIGptImage } from "@/lib/providers/openaiImages";
+import { isNanoBanana3, nb3PromptOptional, nb3TaskOf } from "@/lib/providers/nanoBanana3";
 import { calculateGenerationCost } from "@/utils/costCalculator";
 import { buildGenerateHeaders } from "@/store/utils/buildApiHeaders";
 import { GenerationStillRunningError } from "./pollTaskCompletion";
@@ -21,6 +22,7 @@ import { pendingTaskFrom, waitForPendingTask } from "./pendingTask";
 import { runWithFallback } from "./runWithFallback";
 import type { GenerationRequest, NodeExecutionContext } from "./types";
 import { MissingInputError } from "./missingInput";
+import { MAX_GENERATED_IMAGES, extraImageOutputIndex } from "@/components/nodes/ui/imageSockets";
 import {
   assetCost,
   assetModel,
@@ -82,16 +84,26 @@ export async function executeNanoBanana(
     promptText = Array.isArray(raw) ? (raw as string[])[0] ?? null : null;
   }
 
-  if (!promptText) {
+  // Nano Banana 3 upscaling (and the recipes with a default prompt) run on images alone.
+  const primaryModelId = nodeData.selectedModel?.modelId ?? nodeData.model;
+  const promptOptional = (nodeData.selectedModel?.provider ?? "gemini") === "gemini" && nb3PromptOptional(primaryModelId, nodeData.parameters);
+  if (!promptText && !promptOptional) {
     updateNodeData(node.id, {
       status: "skipped",
       error: "Missing text input",
     });
     throw new MissingInputError("Missing text input");
   }
+  if (!promptText && promptOptional && images.length === 0 && !dynamicInputs.image) {
+    updateNodeData(node.id, {
+      status: "skipped",
+      error: "Missing image input",
+    });
+    throw new MissingInputError("Missing image input");
+  }
 
   // Capture promptText as a definitely-non-null string for use inside the closure.
-  const finalPrompt: string = promptText;
+  const finalPrompt: string = promptText ?? "";
 
   updateNodeData(node.id, {
     inputImages: images,
@@ -214,7 +226,7 @@ export async function executeNanoBanana(
     fallbackParameters: nodeData.fallbackParameters,
     updateNodeData,
     runOnce,
-    clearOutput: { outputImage: null },
+    clearOutput: { outputImage: null, outputImages: undefined, outputImageRefs: undefined },
   });
 }
 
@@ -246,11 +258,17 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
     trackSaveGeneration,
     appendOutputGalleryImage,
   } = ctx;
-  const { selectedModel: modelToUse, prompt: finalPrompt } = request;
+  const { selectedModel: modelToUse } = request;
   const provider = modelToUse.provider;
+  // A run without a prompt (Nano Banana 3 upscale…) is recorded under its task's name.
+  const finalPrompt = request.prompt || (provider === "gemini" && isNanoBanana3(modelToUse.modelId) ? nb3TaskOf(request.parameters).label : "");
   const nodeData = (getFreshNode(node.id)?.data || node.data) as NanoBananaNodeData;
 
-  const image = result.image;
+  // Every image the run returned, in the provider's order (an answer without
+  // `images` - the legacy Gemini path - carries just `image`).
+  const returned = Array.isArray(result.images) && result.images.length > 0 ? result.images : result.image ? [result.image] : [];
+  const images = returned.filter((entry): entry is string => typeof entry === "string" && entry.length > 0).slice(0, MAX_GENERATED_IMAGES);
+  const image = images[0];
   if (!result.success || !image) {
     updateNodeData(node.id, {
       status: "error",
@@ -260,9 +278,12 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   }
 
   const timestamp = Date.now();
-  const imageId = `${timestamp}`;
+  // Image 0 keeps the run's id; the others are numbered after it
+  const imageIdOf = (index: number) => (index === 0 ? `${timestamp}` : `${timestamp}-${index}`);
 
-  const generation: ImageGenerationMetadata | undefined = provider === "openai" ? result.generation : undefined;
+  // Nano Banana 3 reports its own metadata (task, size, estimated cost) like OpenAI does.
+  const isNb3Run = provider === "gemini" && isNanoBanana3(modelToUse.modelId) && Boolean(result.generation);
+  const generation: ImageGenerationMetadata | undefined = provider === "openai" || isNb3Run ? result.generation : undefined;
   // The model that ran. The legacy `model` field only ever names a Gemini
   // model, so it is wrong for any other pick and after a fallback.
   const historyModel = provider === "gemini" ? modelToUse.modelId : modelToUse.displayName || modelToUse.modelId;
@@ -270,7 +291,7 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   // What the run cost: the provider's own figure when it reports one
   let runCost: number | null = null;
   let costEstimated = true;
-  if (provider === "openai" && generation?.cost && Number.isFinite(generation.cost.amount) && generation.cost.amount >= 0) {
+  if ((provider === "openai" || isNb3Run) && generation?.cost && Number.isFinite(generation.cost.amount) && generation.cost.amount >= 0) {
     runCost = generation.cost.amount;
     costEstimated = generation.cost.estimated;
   } else if ((provider === "fal" || (provider === "openai" && !isOpenAIGptImage(modelToUse.modelId))) && modelToUse.pricing) {
@@ -278,16 +299,6 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   } else if (modelToUse.provider === "gemini") {
     runCost = calculateGenerationCost(modelToUse.modelId as ModelType, request.resolution as Resolution);
   }
-
-  // Save to global history
-  addToGlobalHistory({
-    image,
-    timestamp,
-    prompt: finalPrompt,
-    aspectRatio: nodeData.aspectRatio,
-    model: historyModel,
-    ...(generation ? { generation } : {}),
-  });
 
   // Aspect ratio, resolution and search grounding are Gemini request
   // fields; other providers carry their framing in their parameters.
@@ -301,41 +312,68 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   const framing = provider === "gemini"
     ? { aspectRatio: request.aspectRatio, resolution: request.resolution }
     : parameterFraming(request.parameters);
-  const recorded = recordOutput(ctx, {
-    kind: "image",
-    origin: "generated",
-    media: image,
-    prompt: finalPrompt,
-    model: assetModel(modelToUse),
-    parameters: assetParameters(sentParameters),
-    ...framing,
-    cost: assetCost(runCost, costEstimated),
-    producer: assetProducer(ctx),
-    ...sizeFromString(generation?.size),
+
+  // Each image gets its own recent-generations entry, asset and carousel
+  // entry. The run is one cost: the first asset carries it, the others none.
+  const recordings = images.map((entry, index) => {
+    addToGlobalHistory({
+      image: entry,
+      timestamp,
+      prompt: finalPrompt,
+      aspectRatio: nodeData.aspectRatio,
+      model: historyModel,
+      ...(generation ? { generation } : {}),
+    });
+    return recordOutput(ctx, {
+      kind: "image",
+      origin: "generated",
+      media: entry,
+      prompt: finalPrompt,
+      model: assetModel(modelToUse),
+      parameters: assetParameters(sentParameters),
+      ...framing,
+      ...(index === 0 ? { cost: assetCost(runCost, costEstimated) } : {}),
+      producer: assetProducer(ctx),
+      ...sizeFromString(generation?.size),
+    });
   });
 
   // The carousel reloads its entries from the asset library, or from the
   // generations folder, so only a generation saved to one gets an entry.
-  const newHistoryItem = {
-    id: imageId,
-    ...(recorded ? { assetId: recorded.assetId } : {}),
-    timestamp,
-    prompt: finalPrompt,
-    aspectRatio: nodeData.aspectRatio,
-    model: historyModel,
-    ...(generation ? { generation } : {}),
-    ...(ctx.batch ? { batch: ctx.batch } : {}),
-  };
-  const updatedHistory = [newHistoryItem, ...(nodeData.imageHistory || [])].slice(0, 50);
+  // A run's images sit side by side, the first on top, so the first is the
+  // selected one and the user can step through the rest.
+  const newHistoryItems = images.flatMap((_, index) => {
+    const recorded = recordings[index];
+    if (!generationsPath && !recorded) return [];
+    return [
+      {
+        id: imageIdOf(index),
+        ...(recorded ? { assetId: recorded.assetId } : {}),
+        timestamp,
+        prompt: finalPrompt,
+        aspectRatio: nodeData.aspectRatio,
+        model: historyModel,
+        ...(generation ? { generation } : {}),
+        ...(ctx.batch ? { batch: ctx.batch } : {}),
+      },
+    ];
+  });
+  const updatedHistory = [...newHistoryItems, ...(nodeData.imageHistory || [])].slice(0, 50);
 
   updateNodeData(node.id, {
     outputImage: image,
+    // The extra outputs (`image-1`…) exist only for a run that returned several
+    outputImages: images.length > 1 ? images : undefined,
+    outputImageRefs: undefined,
     status: "complete",
     error: null,
-    ...(generationsPath || recorded ? { imageHistory: updatedHistory, selectedHistoryIndex: 0 } : {}),
+    ...(newHistoryItems.length > 0
+      ? { imageHistory: updatedHistory, selectedHistoryIndex: newHistoryItems[0].id === imageIdOf(0) ? 0 : -1 }
+      : {}),
   });
 
-  // Push new image to connected downstream outputGallery nodes (atomic append)
+  // Push new images to connected downstream outputGallery nodes (atomic append):
+  // an edge from `image-K` brings that image, any other the first
   const edges = getEdges();
   const nodes = getNodes();
   edges
@@ -343,55 +381,60 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
     .forEach((e) => {
       const target = nodes.find((n) => n.id === e.target);
       if (target?.type === "outputGallery") {
-        appendOutputGalleryImage(target.id, image);
+        const extra = extraImageOutputIndex(e.sourceHandle);
+        appendOutputGalleryImage(target.id, extra !== null ? images[extra] ?? image : image);
       }
     });
 
-  // Track cost
+  // Track cost: once per run, however many images it returned
   if (runCost !== null) {
     addIncurredCost(runCost);
   }
 
-  // The save to the generations folder: a project's only save without
-  // the asset library, and its fallback when a recording fails
-  const saveToFolder = generationsPath
-    ? () =>
-        fetch("/api/save-generation", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            directoryPath: generationsPath,
-            image,
-            prompt: finalPrompt,
-            imageId,
-          }),
-        })
-          .then((res) => res.json())
-          .then((saveResult) => {
-            if (saveResult.success && saveResult.imageId && saveResult.imageId !== imageId) {
-              const currentNode = getNodes().find((n) => n.id === node.id);
-              if (currentNode) {
-                const currentData = currentNode.data as NanoBananaNodeData;
-                const histCopy = [...(currentData.imageHistory || [])];
-                const entryIndex = histCopy.findIndex((h) => h.id === imageId);
-                if (entryIndex !== -1) {
-                  histCopy[entryIndex] = { ...histCopy[entryIndex], id: saveResult.imageId };
-                  updateNodeData(node.id, { imageHistory: histCopy });
+  images.forEach((entry, index) => {
+    const imageId = imageIdOf(index);
+    const recorded = recordings[index];
+    // The save to the generations folder: a project's only save without
+    // the asset library, and its fallback when a recording fails
+    const saveToFolder = generationsPath
+      ? () =>
+          fetch("/api/save-generation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              directoryPath: generationsPath,
+              image: entry,
+              prompt: finalPrompt,
+              imageId,
+            }),
+          })
+            .then((res) => res.json())
+            .then((saveResult) => {
+              if (saveResult.success && saveResult.imageId && saveResult.imageId !== imageId) {
+                const currentNode = getNodes().find((n) => n.id === node.id);
+                if (currentNode) {
+                  const currentData = currentNode.data as NanoBananaNodeData;
+                  const histCopy = [...(currentData.imageHistory || [])];
+                  const entryIndex = histCopy.findIndex((h) => h.id === imageId);
+                  if (entryIndex !== -1) {
+                    histCopy[entryIndex] = { ...histCopy[entryIndex], id: saveResult.imageId };
+                    updateNodeData(node.id, { imageHistory: histCopy });
+                  }
                 }
               }
-            }
-          })
-          .catch((err) => {
-            console.error("Failed to save generation:", err);
-          })
-    : null;
+            })
+            .catch((err) => {
+              console.error("Failed to save generation:", err);
+            })
+      : null;
 
-  if (recorded) {
-    // The recorder writes a project's generations into its folder; the
-    // carousel entry then takes the file's name, as a save there always did.
-    followRecording(ctx, "imageHistory", imageId, recorded, saveToFolder);
-  } else if (saveToFolder) {
-    // No asset library: auto-save to the generations folder
-    trackSaveGeneration(imageId, saveToFolder());
-  }
+    if (recorded) {
+      // The recorder writes a project's generations into its folder; the
+      // carousel entry then takes the file's name, as a save there always did.
+      followRecording(ctx, "imageHistory", imageId, recorded, saveToFolder);
+    } else if (saveToFolder) {
+      // No asset library: auto-save to the generations folder
+      trackSaveGeneration(imageId, saveToFolder());
+    }
+  });
 }

@@ -35,6 +35,13 @@ export interface ModelParameter {
   maximum?: number;
   enum?: unknown[];
   required?: boolean;
+  /**
+   * Show (and send) the parameter only while another parameter holds one of
+   * these values; unset reads as that parameter's `default`. Evaluated by
+   * `isParameterVisible` (./parameterVisibility), by the settings UI and by
+   * request builders, so a stale value of a hidden setting is never sent.
+   */
+  visibleWhen?: { param: string; in: unknown[] };
 }
 
 /**

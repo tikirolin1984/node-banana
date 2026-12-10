@@ -9,13 +9,29 @@ import { AnnotationNodeData } from "@/types";
 import { useAdaptiveImageSrc } from "@/hooks/useAdaptiveImageSrc";
 import { useNodeMediaRequest } from "@/hooks/useNodeMediaRequest";
 import { downloadMedia } from "@/utils/downloadMedia";
+import { renderAnnotationLayersForImage } from "@/utils/annotationRender";
 import { ControlsCard, SummaryValues, type SocketSpec } from "./ui";
 import { Download, Plus, X } from "lucide-react";
 
 type AnnotationNodeType = Node<AnnotationNodeData, "annotation">;
 
 const INPUT_SOCKETS: SocketSpec[] = [{ id: "image", type: "image", label: "Image" }];
-const OUTPUT_SOCKETS: SocketSpec[] = [{ id: "image", type: "image", label: "Image" }];
+const OUTPUT_SOCKETS: SocketSpec[] = [
+  { id: "image", type: "image", label: "Image" },
+  {
+    id: "overlay",
+    type: "image",
+    label: "Overlay",
+    title: "Transparent layer with only your marks, for OpenAI markup edits",
+  },
+  {
+    id: "mask",
+    type: "image",
+    label: "Mask",
+    title:
+      "White where you drew filled shapes, for mask edits. Rectangles, circles and freehand loops count (filled or not); arrows and text are ignored.",
+  },
+];
 
 export function AnnotationNode({ id, data, selected }: NodeProps<AnnotationNodeType>) {
   const nodeData = data;
@@ -50,7 +66,21 @@ export function AnnotationNode({ id, data, selected }: NodeProps<AnnotationNodeT
           sourceImageRef: undefined,
           outputImage: null,
           outputImageRef: undefined,
+          overlayImage: null,
+          overlayImageRef: undefined,
+          maskImage: null,
+          maskImageRef: undefined,
           annotations: [],
+        });
+        // No marks yet: a transparent overlay and an all-black mask at the new image's size.
+        void renderAnnotationLayersForImage(base64, []).then((layers) => {
+          if (!layers || !isCurrent()) return;
+          updateNodeData(id, {
+            overlayImage: layers.overlay,
+            overlayImageRef: undefined,
+            maskImage: layers.mask,
+            maskImageRef: undefined,
+          });
         });
       };
       reader.readAsDataURL(file);
@@ -97,6 +127,10 @@ export function AnnotationNode({ id, data, selected }: NodeProps<AnnotationNodeT
       sourceImageRef: undefined,
       outputImage: null,
       outputImageRef: undefined,
+      overlayImage: null,
+      overlayImageRef: undefined,
+      maskImage: null,
+      maskImageRef: undefined,
       annotations: [],
     });
   }, [id, updateNodeData, cancelRequest]);

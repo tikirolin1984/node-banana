@@ -15,6 +15,7 @@ import {
   ToolType,
 } from "@/types";
 import Konva from "konva";
+import { renderAnnotationLayers } from "@/utils/annotationRender";
 
 const COLORS = [
   "#ef4444",
@@ -334,12 +335,38 @@ export function AnnotationModal() {
   const handleDone = useCallback(() => {
     if (!sourceNodeId) return;
     const flattenedImage = flattenImage();
+    // The overlay (only the marks) and mask (white inside drawn areas) are
+    // always the image's natural pixel size; shapes are already in that space.
+    let overlayImage: string | null = null;
+    let maskImage: string | null = null;
+    if (image) {
+      try {
+        const layers = renderAnnotationLayers({
+          width: image.naturalWidth || image.width,
+          height: image.naturalHeight || image.height,
+          shapes: annotations,
+        });
+        overlayImage = layers.overlay;
+        maskImage = layers.mask;
+        layers.warnings.forEach((warning) => console.warn(`[annotation] ${warning}`));
+      } catch (err) {
+        console.warn("[annotation] Could not render overlay/mask:", err instanceof Error ? err.message : err);
+      }
+    }
     // Something drawn is an edit worth keeping in the asset library; Done with
     // no shapes, or with the same drawing as before, is not a new one
     const store = annotations.length > 0 && flattenedImage ? useWorkflowStore.getState() : null;
     const sourceNode = store?.nodes.find((n) => n.id === sourceNodeId);
     const previousOutput = (sourceNode?.data as { outputImage?: unknown } | undefined)?.outputImage;
-    updateNodeData(sourceNodeId, { annotations, outputImage: flattenedImage, outputImageRef: undefined });
+    updateNodeData(sourceNodeId, {
+      annotations,
+      outputImage: flattenedImage,
+      outputImageRef: undefined,
+      overlayImage,
+      overlayImageRef: undefined,
+      maskImage,
+      maskImageRef: undefined,
+    });
     if (store && flattenedImage !== previousOutput) {
       store.recordUiAsset({
         kind: "image",
@@ -560,6 +587,13 @@ export function AnnotationModal() {
         >
           Fill
         </button>
+
+        <span
+          className="text-[10px] text-neutral-500 max-w-[260px] leading-tight"
+          title="The node's Overlay output keeps every mark as drawn on a transparent layer. The Mask output is black with white inside rectangles, circles and freehand loops (filled or not). Arrows and text are not part of the mask."
+        >
+          Mask = rectangles, circles &amp; loops (filled or not). Arrows and text are left out.
+        </span>
 
         {/* Zoom */}
         <div className="flex items-center gap-2 ml-auto">

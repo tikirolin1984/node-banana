@@ -25,7 +25,7 @@ export interface ImageGenerationMetadata {
   modelId: string;
   parameters: Record<string, unknown>;
   size?: string;
-  outputFormat?: "png" | "jpeg" | "webp";
+  outputFormat?: "png" | "jpeg" | "webp" | "svg" | "gif";
   quality?: string;
   background?: string;
   usage?: {
@@ -42,6 +42,8 @@ export interface GenerateResponse {
   errorCode?: string;
   retryAfter?: string;
   image?: string;
+  /** Every image the run produced, in order (`image` is the first). Absent from the legacy Gemini path. */
+  images?: string[];
   video?: string;
   videoUrl?: string; // For large videos, return URL directly
   audio?: string; // Base64 audio data

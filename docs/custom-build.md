@@ -24,6 +24,22 @@ The repo wants Node 22 (`.nvmrc`). Node 26 breaks the browser-style tests (`loca
     fnm exec --using 22.23.2 -- npx vitest run
     npm run typecheck
 
+## What this fork adds (verify with a real key; tests use mocked APIs)
+
+- **Nano Banana 3** (`gemini-nano-banana-3`, paid Gemini plan only). Runs on Google's Interactions API
+  (`src/app/api/generate/providers/gemini-nb3.ts`). One **Task** setting: generate, upscale,
+  svg_layering, layer_decomposition, object_segmentation, instance_segmentation, depth_map,
+  surface_normals (table `NB3_TASKS` in `src/lib/providers/nanoBanana3.ts`). Also background
+  (transparent), output format, thinking level, 1K-8K. Inputs: Image (up to 14) and Mask.
+- **GPT Image 2.6 / 2.5** (OpenAI direct, and Replicate): complexity (2.6), SVG and GIF output (2.6),
+  markup-guided edits (2.5+, input "Markup overlay"). OpenAI's model list is discovered live from
+  `/v1/models` and merged with the table in `src/lib/providers/openaiCatalog.ts`.
+- **Several images per run**: layers, SVG + preview, upscaled batches. All go to the carousel, the
+  assets library, and extra output sockets `Image 2`, `Image 3`...
+- **Annotation node**: new outputs **Overlay** (marks only, transparent PNG) for OpenAI markup edits
+  and **Mask** (white inside filled shapes) for Nano Banana 3 mask edits. Both match the image's pixel size.
+- **Named input sockets** (Mask, Markup) work for every provider, not only ComfyUI.
+
 ## Add a new model
 
 - **Gemini image model**: add one entry to `GEMINI_IMAGE_OPTIONS` and the name lists in

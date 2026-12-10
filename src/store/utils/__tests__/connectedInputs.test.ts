@@ -578,3 +578,46 @@ describe("nodeReadinessPure", () => {
     expect(nodeReadinessPure(nodes, real)).toEqual({});
   });
 });
+
+describe("annotation node outputs", () => {
+  const annotationData = {
+    outputImage: "data:image/png;base64,flat",
+    overlayImage: "data:image/png;base64,overlay",
+    maskImage: "data:image/png;base64,mask",
+  };
+  const edgeFrom = (sourceHandle: string | null, targetHandle = "image"): WorkflowEdge =>
+    ({ id: `e-${sourceHandle}`, source: "ann", target: "gen", sourceHandle, targetHandle }) as WorkflowEdge;
+
+  it("sends the flattened image from the image handle (and from any other handle, as before)", () => {
+    const nodes = [makeNode("ann", "annotation", annotationData), makeNode("gen", "nanoBanana")];
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("image")]).images).toEqual(["data:image/png;base64,flat"]);
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom(null)]).images).toEqual(["data:image/png;base64,flat"]);
+  });
+
+  it("sends only the overlay from the overlay handle", () => {
+    const nodes = [makeNode("ann", "annotation", annotationData), makeNode("gen", "nanoBanana")];
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("overlay", "image-1")]).images).toEqual(["data:image/png;base64,overlay"]);
+  });
+
+  it("sends only the mask from the mask handle", () => {
+    const nodes = [makeNode("ann", "annotation", annotationData), makeNode("gen", "nanoBanana")];
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("mask", "image-1")]).images).toEqual(["data:image/png;base64,mask"]);
+  });
+
+  it("yields nothing from overlay/mask until they exist (workflows saved before them)", () => {
+    const nodes = [makeNode("ann", "annotation", { outputImage: "data:image/png;base64,flat" }), makeNode("gen", "nanoBanana")];
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("overlay")]).images).toEqual([]);
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("mask")]).images).toEqual([]);
+    expect(getConnectedInputsPure("gen", nodes, [edgeFrom("image")]).images).toEqual(["data:image/png;base64,flat"]);
+  });
+
+  it("delivers the image, overlay and mask side by side to one generator", () => {
+    const nodes = [makeNode("ann", "annotation", annotationData), makeNode("gen", "nanoBanana")];
+    const edges = [edgeFrom("image", "image"), edgeFrom("overlay", "image-1"), edgeFrom("mask", "image-2")];
+    expect(getConnectedInputsPure("gen", nodes, edges).images).toEqual([
+      "data:image/png;base64,flat",
+      "data:image/png;base64,overlay",
+      "data:image/png;base64,mask",
+    ]);
+  });
+});

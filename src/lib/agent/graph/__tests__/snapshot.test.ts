@@ -8,6 +8,15 @@ const PNG = `data:image/png;base64,${"iVBORw0KGgo".repeat(400)}`;
 const BLOB = "blob:http://localhost:3000/6b1f5c2e-0000-4000-8000-000000000000";
 
 describe("buildAgentSnapshot", () => {
+  it("tells the agent how many images a Generate Image run returned, without the media", () => {
+    const multi = storeNode("nanoBanana-1", "nanoBanana", { x: 0, y: 0 }, { outputImage: PNG, outputImages: [PNG, PNG, PNG], status: "complete" });
+    const single = storeNode("nanoBanana-2", "nanoBanana", { x: 0, y: 0 }, { outputImage: PNG, outputImages: undefined, status: "complete" });
+    const snapshot = buildAgentSnapshot({ nodes: [multi, single], edges: [], groups: {}, workflowName: "Demo" });
+    expect(snapshot.nodes[0].data.outputImageCount).toBe(3);
+    expect(snapshot.nodes[1].data).not.toHaveProperty("outputImageCount");
+    expect(containsMedia(snapshot)).toBe(false);
+  });
+
   it("keeps settings and structure, turns media into content flags", () => {
     const nodes: WorkflowNode[] = [
       storeNode("imageInput-1", "imageInput", { x: 10.4, y: 20.6 }, { image: PNG, imageRef: "gen/123.png", filename: "cat.png", dimensions: { width: 1, height: 1 } }, { selected: true }),
