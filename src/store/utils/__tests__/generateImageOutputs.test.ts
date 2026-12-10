@@ -147,3 +147,30 @@ describe("extra output sockets", () => {
     expect(sockets.filter((s) => s.placeholder).map((s) => s.id)).toEqual(["image-2", "image-3"]);
   });
 });
+
+describe("an Output Gallery fed by a Generate Image node", () => {
+  const gallery = { id: "gal", type: "outputGallery", position: { x: 0, y: 0 }, data: {} } as unknown as WorkflowNode;
+  const run = gen({ outputImage: A, outputImages: [A, B, C], status: "complete" });
+
+  it("takes every image of the run from the main output, in order", () => {
+    const edges = [edge("gen", "image", "gal", "image")];
+    expect(getConnectedInputsPure("gal", [run, gallery], edges).images).toEqual([A, B, C]);
+  });
+
+  it("takes only that image from an image-K socket", () => {
+    const edges = [edge("gen", "image-2", "gal", "image")];
+    expect(getConnectedInputsPure("gal", [run, gallery], edges).images).toEqual([C]);
+  });
+
+  it("a single-image run still gives one image", () => {
+    const solo = gen({ outputImage: A, status: "complete" });
+    const edges = [edge("gen", "image", "gal", "image")];
+    expect(getConnectedInputsPure("gal", [solo, gallery], edges).images).toEqual([A]);
+  });
+
+  it("other nodes still get one image from the main output", () => {
+    const out = { id: "o", type: "output", position: { x: 0, y: 0 }, data: {} } as unknown as WorkflowNode;
+    const edges = [edge("gen", "image", "o", "image")];
+    expect(getConnectedInputsPure("o", [run, out], edges).images).toEqual([A]);
+  });
+});

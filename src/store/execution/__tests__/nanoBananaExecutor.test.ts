@@ -529,6 +529,19 @@ describe("multi-image runs", () => {
     expect(ctx.appendOutputGalleryImage).toHaveBeenCalledExactlyOnceWith("gal-1", imgs[2]);
   });
 
+  it("sends a gallery on the main output every image of the run, first image first", async () => {
+    const node = makeNode();
+    const gallery = { id: "gal-1", type: "outputGallery", data: {} } as WorkflowNode;
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: imgs[0], images: imgs }) });
+    const ctx = makeCtx(node, {
+      getEdges: vi.fn().mockReturnValue([{ id: "e", source: "gen-1", sourceHandle: "image", target: "gal-1" }]),
+      getNodes: vi.fn().mockReturnValue([node, gallery]),
+    });
+    await executeNanoBanana(ctx);
+    // the gallery puts each new entry first, so the run is added last to first
+    expect((ctx.appendOutputGalleryImage as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[1])).toEqual([...imgs].reverse());
+  });
+
   it("clears the extra images when a later run returns one", async () => {
     const node = makeNode({ outputImages: imgs, outputImage: imgs[0] });
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, image: "data:image/png;base64,solo", images: ["data:image/png;base64,solo"] }) });

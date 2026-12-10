@@ -424,7 +424,14 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
       const target = nodes.find((n) => n.id === e.target);
       if (target?.type === "outputGallery") {
         const extra = extraImageOutputIndex(e.sourceHandle);
-        appendOutputGalleryImage(target.id, extra !== null ? images[extra] ?? image : image);
+        if (extra !== null) {
+          // An `image-K` socket brings that one image
+          appendOutputGalleryImage(target.id, images[extra] ?? image);
+        } else {
+          // The main output brings the whole run. The gallery puts the newest
+          // entry first, so add them last to first to keep the run's order.
+          for (let i = images.length - 1; i >= 0; i--) appendOutputGalleryImage(target.id, images[i]);
+        }
       }
     });
 

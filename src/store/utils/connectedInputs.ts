@@ -457,6 +457,20 @@ export function getConnectedInputsPure(
         text = typeof value === 'string' ? value : String(value);
       } else if (isImageHandle(handleId) || !handleId) {
         images.push(value);
+        // An Output Gallery wired to a Generate Image node's main output takes
+        // every image of the run, not just the first. An `image-K` socket
+        // still brings only that one image.
+        if (
+          targetNode?.type === "outputGallery" &&
+          sourceNode.type === "nanoBanana" &&
+          !/^image-\d+$/.test(edge.sourceHandle ?? "")
+        ) {
+          const run = (sourceNode.data as NanoBananaNodeData).outputImages;
+          if (run && run.length > 1) {
+            images.pop();
+            for (const entry of run) if (entry) images.push(entry);
+          }
+        }
       }
     });
 
