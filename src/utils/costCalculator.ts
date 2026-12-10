@@ -26,20 +26,44 @@ export const PRICING = {
     "2K": 0.0504,
     "4K": 0.113,
   },
+  // Verified 2026-12-09 at ai.google.dev pricing: 1,120 / 1,680 / 3,780 / 11,340 output tokens at $30 per 1M.
+  "nano-banana-3": {
+    "512": 0.0336, // nano-banana-3 has no 512; priced as 1K
+    "1K": 0.0336,
+    "2K": 0.0504,
+    "4K": 0.113,
+    "8K": 0.3402,
+  },
   "nano-banana-2-lite": {
     "512": 0.034,
     "1K": 0.034,
     "2K": 0.034, // nano-banana-2-lite only supports 1K
     "4K": 0.034,
   },
-} as const;
+} as const satisfies Record<ModelType, Partial<Record<Resolution, number>>>;
+
+const RESOLUTION_ORDER: readonly Resolution[] = ["512", "1K", "2K", "4K", "8K"];
+
+/**
+ * The price of one image at a resolution. A model that has no price at that
+ * tier (8K on a model that stops at 4K) gets its nearest lower tier, so the
+ * estimate never reads undefined and a new resolution never needs every model edited.
+ */
+export function priceAt(model: ModelType, resolution: Resolution): number {
+  const table: Partial<Record<Resolution, number>> = PRICING[model];
+  for (let i = RESOLUTION_ORDER.indexOf(resolution); i >= 0; i--) {
+    const price = table[RESOLUTION_ORDER[i]];
+    if (price !== undefined) return price;
+  }
+  return table["1K"] ?? 0;
+}
 
 export function calculateGenerationCost(model: ModelType, resolution: Resolution): number {
   // nano-banana and nano-banana-2-lite only support 1K resolution (flat pricing)
   if (model === "nano-banana" || model === "nano-banana-2-lite") {
     return PRICING[model]["1K"];
   }
-  return PRICING[model][resolution];
+  return priceAt(model, resolution);
 }
 
 /**
@@ -171,15 +195,19 @@ export function calculatePredictedCost(
       }
       if (modelId === "nano-banana-pro" || modelId === "gemini-3-pro-image-preview") {
         const res = resolution || "1K";
-        return { unitCost: PRICING["nano-banana-pro"][res], unit: "image" };
+        return { unitCost: priceAt("nano-banana-pro", res), unit: "image" };
       }
       if (modelId === "nano-banana-2" || modelId === "gemini-3.1-flash-image-preview") {
         const res = resolution || "1K";
-        return { unitCost: PRICING["nano-banana-2"][res], unit: "image" };
+        return { unitCost: priceAt("nano-banana-2", res), unit: "image" };
       }
       if (modelId === "nano-banana-2.1" || modelId === "gemini-nano-banana-2.1") {
         const res = resolution || "1K";
-        return { unitCost: PRICING["nano-banana-2.1"][res], unit: "image" };
+        return { unitCost: priceAt("nano-banana-2.1", res), unit: "image" };
+      }
+      if (modelId === "nano-banana-3" || modelId === "gemini-nano-banana-3") {
+        const res = resolution || "1K";
+        return { unitCost: priceAt("nano-banana-3", res), unit: "image" };
       }
       if (modelId === "nano-banana-2-lite" || modelId === "gemini-3.1-flash-lite-image") {
         // 1K-only flat pricing, like nano-banana — resolution is ignored

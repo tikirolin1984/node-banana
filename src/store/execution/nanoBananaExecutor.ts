@@ -13,7 +13,7 @@ import type {
   Resolution,
   SelectedModel,
 } from "@/types";
-import { isOpenAIImage25 } from "@/lib/providers/openaiImages";
+import { isOpenAIGptImage } from "@/lib/providers/openaiImages";
 import { calculateGenerationCost } from "@/utils/costCalculator";
 import { buildGenerateHeaders } from "@/store/utils/buildApiHeaders";
 import { GenerationStillRunningError } from "./pollTaskCompletion";
@@ -273,7 +273,7 @@ export function finishNanoBanana(ctx: NodeExecutionContext, result: GenerateResp
   if (provider === "openai" && generation?.cost && Number.isFinite(generation.cost.amount) && generation.cost.amount >= 0) {
     runCost = generation.cost.amount;
     costEstimated = generation.cost.estimated;
-  } else if ((provider === "fal" || (provider === "openai" && !isOpenAIImage25(modelToUse.modelId))) && modelToUse.pricing) {
+  } else if ((provider === "fal" || (provider === "openai" && !isOpenAIGptImage(modelToUse.modelId))) && modelToUse.pricing) {
     runCost = modelToUse.pricing.amount;
   } else if (modelToUse.provider === "gemini") {
     runCost = calculateGenerationCost(modelToUse.modelId as ModelType, request.resolution as Resolution);

@@ -1,7 +1,7 @@
 /** Direct OpenAI Images API generation and reference-image editing. */
 import type { GenerationInput, GenerationOutput } from "@/lib/providers/types";
 import { fetchWithRetry } from "@/lib/providers/retry";
-import { estimateOpenAIImage25Cost, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
+import { estimateOpenAIGptImageCost, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
 import type { ImageGenerationMetadata } from "@/types/api";
 import { decodeBase64, parseDataUrl } from "@/utils/dataUrl";
 import { mimeOfExtension, sniffExtension } from "@/utils/mediaSniff";
@@ -95,7 +95,7 @@ export async function generateWithOpenAI(requestId: string, apiKey: string, inpu
   }
 
   const settings: Record<string, unknown> = { size: "auto", quality: "auto", background: "auto", output_format: "png", n: 1 };
-  for (const key of ["size", "quality", "background", "output_format"] as const) {
+  for (const key of ["size", "quality", "background", "output_format", "complexity"] as const) {
     if (parameters[key] !== undefined) settings[key] = parameters[key];
   }
   if (["jpeg", "webp"].includes(String(settings.output_format)) && parameters.output_compression !== undefined) {
@@ -147,7 +147,7 @@ export async function generateWithOpenAI(requestId: string, apiKey: string, inpu
         background: data.background ?? String(settings.background),
         outputFormat: format,
         usage,
-        cost: estimateOpenAIImage25Cost(input.model.id, usage),
+        cost: estimateOpenAIGptImageCost(input.model.id, usage),
       },
     };
   } catch (error) {

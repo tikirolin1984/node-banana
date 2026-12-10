@@ -67,10 +67,10 @@ describe("ModelParameters", () => {
   });
 
   it("shows OpenAI compression only for JPEG/WebP and flags transparent JPEG", async () => {
-    const { OPENAI_IMAGE_25_PARAMETERS } = await import("@/lib/providers/openaiImages");
+    const { openAIGptImageParameters } = await import("@/lib/providers/openaiImages");
     vi.mocked(fetch).mockResolvedValue({
       ok: true,
-      json: async () => ({ parameters: OPENAI_IMAGE_25_PARAMETERS }),
+      json: async () => ({ parameters: openAIGptImageParameters("gpt-image-2.5-flare") }),
     } as Response);
     const props = { ...defaultProps, provider: "openai" as const, modelId: "gpt-image-2.5-flare" };
     const { rerender } = render(<ModelParameters {...props} parameters={{ size: "auto", output_format: "png" }} />);

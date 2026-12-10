@@ -162,7 +162,7 @@ describe("search_models", () => {
     const rt = runtime({ nodes: [], edges: [] }, {});
     const result = await call(rt, "search_models", { nodeType: "nanoBanana", query: "flare" });
     expect(result.text).toContain("No models for Generate Image (nanoBanana) matching \"flare\".");
-    expect(result.text).toContain("OpenAI (would offer 1: gpt-image-2.5-flare)");
+    expect(result.text).toContain("OpenAI (would offer 2: gpt-image-2.6-flare, gpt-image-2.5-flare)");
     const openai = await call(rt, "search_models", { provider: "OpenAI", query: "flare" });
     expect(openai.text).toContain("No OpenAI API key is set");
     expect(openai.text).toContain("gpt-image-2.5-flare (GPT Image 2.5 Flare)");

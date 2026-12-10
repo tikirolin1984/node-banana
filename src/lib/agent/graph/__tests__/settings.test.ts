@@ -60,8 +60,8 @@ describe("resolveSettings", () => {
 
       const lite = resolveSettings(nodeOf("nanoBanana"), { model: "nano-banana-2-lite", resolution: "2K", useGoogleSearch: true }, context);
       expect(lite.errors).toEqual([
-        "nanoBanana-1 (Generate Image): nano-banana-2-lite has no resolution setting (only nano-banana-2, nano-banana-2.1 and nano-banana-pro do). Change model too, or leave resolution out.",
-        "nanoBanana-1 (Generate Image): useGoogleSearch is not available on nano-banana-2-lite (nano-banana-2, nano-banana-2.1 and nano-banana-pro only).",
+        "nanoBanana-1 (Generate Image): nano-banana-2-lite has no resolution setting (only nano-banana-2, nano-banana-2.1, nano-banana-3 and nano-banana-pro do). Change model too, or leave resolution out.",
+        "nanoBanana-1 (Generate Image): useGoogleSearch is not available on nano-banana-2-lite (nano-banana-2, nano-banana-2.1, nano-banana-3 and nano-banana-pro only).",
       ]);
     });
 
@@ -82,7 +82,7 @@ describe("resolveSettings", () => {
       expect(switched.patch).toMatchObject({ parameters: {}, inputSchema: [], aspectRatio: "16:9" });
       // Generate Image's sockets do not depend on the model.
       expect(switched.handlesMayChange).toBe(false);
-      expect(resolveSettings(fal, { model: "flux-pro" }, context).errors[0]).toContain("Use one of: nano-banana, nano-banana-2, nano-banana-2.1, nano-banana-2-lite, nano-banana-pro");
+      expect(resolveSettings(fal, { model: "flux-pro" }, context).errors[0]).toContain("Use one of: nano-banana, nano-banana-2, nano-banana-2.1, nano-banana-3, nano-banana-2-lite, nano-banana-pro");
     });
   });
 

@@ -156,8 +156,8 @@ describe("ModelSearchDialog", () => {
     localStorage.setItem("node-banana-models-cache", JSON.stringify({
       rf: { models: [], availableProviders: ["openai"], timestamp: Date.now() },
     }));
-    const { OPENAI_IMAGE_25_MODELS } = await import("@/lib/providers/openaiImages");
-    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true, models: OPENAI_IMAGE_25_MODELS, availableProviders: ["openai"] }) });
+    const { OPENAI_GPT_IMAGE_MODELS } = await import("@/lib/providers/openaiImages");
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true, models: OPENAI_GPT_IMAGE_MODELS, availableProviders: ["openai"] }) });
     render(<TestWrapper><ModelSearchDialog isOpen onClose={vi.fn()} /></TestWrapper>);
     expect(await screen.findByText("GPT Image 2.5 Sunburst")).toBeInTheDocument();
     expect(screen.getByText("GPT Image 2.5 Flare")).toBeInTheDocument();

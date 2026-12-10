@@ -19,7 +19,7 @@
  */
 
 import { ProviderType } from "@/types";
-import { OPENAI_IMAGE_25_MODELS } from "./openaiImages";
+import { OPENAI_GPT_IMAGE_MODELS } from "./openaiImages";
 import { GEMINI_OMNI_MODELS } from "./geminiOmni";
 import { ProviderModel, ModelCapability } from "./types";
 import { setCachedWaveSpeedSchemas, WaveSpeedApiSchema } from "./cache";
@@ -523,6 +523,15 @@ const GEMINI_IMAGE_MODELS: ProviderModel[] = [
     pricing: { type: "per-run", amount: 0.0336, currency: "USD" },
   },
   {
+    id: "nano-banana-3",
+    name: "Nano Banana 3",
+    description: "Google's newest image model (Dec 2026). Supports resolution control (1K/2K/4K/8K), Google Search and Image Search grounding, and up to 14 reference images. Paid Gemini API tier only.",
+    provider: "gemini",
+    capabilities: ["text-to-image", "image-to-image"],
+    coverImage: undefined,
+    pricing: { type: "per-run", amount: 0.0336, currency: "USD" },
+  },
+  {
     id: "nano-banana-2-lite",
     name: "Nano Banana 2 Lite",
     description: "Fast, low-cost image generation with Gemini 3.1 Flash Lite. Supports text-to-image and image-to-image with up to 10 reference images at 1K resolution.",
@@ -587,7 +596,7 @@ const GEMINI_VIDEO_MODELS: ProviderModel[] = [
 // NOTE: `pricing.amount` is a flat per-run ESTIMATE. OpenAI image pricing varies
 // by size and quality; cost tracking treats this as an approximation.
 const OPENAI_IMAGE_MODELS: ProviderModel[] = [
-  ...OPENAI_IMAGE_25_MODELS,
+  ...OPENAI_GPT_IMAGE_MODELS,
   {
     id: "gpt-image-2",
     name: "GPT Image 2",

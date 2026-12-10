@@ -14,7 +14,7 @@
  */
 
 import { GEMINI_IMAGE_OPTIONS, ModelType, ProviderType } from "@/types";
-import { isOpenAIImage25, OPENAI_IMAGE_25_PARAMETERS } from "./openaiImages";
+import { isOpenAIGptImage, openAIGptImageParameters } from "./openaiImages";
 import { isGeminiOmni, GEMINI_OMNI_PARAMETERS, GEMINI_OMNI_INPUTS } from "./geminiOmni";
 import { ModelParameter, ModelInput } from "./types";
 import { FalSchemaError, fetchFalInputSchema } from "./falSchema";
@@ -1220,7 +1220,7 @@ function getOpenAiSchema(modelId: string): ExtractedSchema {
     "gpt-image-1": { parameters, inputs },
   };
 
-  if (isOpenAIImage25(modelId)) return { parameters: OPENAI_IMAGE_25_PARAMETERS, inputs };
+  if (isOpenAIGptImage(modelId)) return { parameters: openAIGptImageParameters(modelId), inputs };
   return schemas[modelId] || { parameters: [], inputs: [] };
 }
 

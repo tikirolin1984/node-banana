@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { ProviderType, ModelInputDef } from "@/types";
 import { ModelParameter } from "@/lib/providers/types";
-import { isOpenAIImage25, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
+import { isOpenAIGptImage, validateOpenAIImageParameters } from "@/lib/providers/openaiImages";
 import { OpenAIImageSizeField } from "./OpenAIImageSizeField";
 import { useProviderApiKeys } from "@/store/workflowStore";
 import { deduplicatedFetch } from "@/utils/deduplicatedFetch";
@@ -217,7 +217,7 @@ function ModelParametersInner({
     [parameters, onParametersChange]
   );
 
-  const isOpenAI25 = provider === "openai" && isOpenAIImage25(modelId);
+  const isOpenAI25 = provider === "openai" && isOpenAIGptImage(modelId);
   const parameterError = isOpenAI25 ? validateOpenAIImageParameters(modelId, { ...parameters, size: "auto" }) : null;
   const sortedSchema = useMemo(() => {
     return schema.filter(param => !isOpenAI25 || param.name !== "output_compression" || ["jpeg", "webp"].includes(String(parameters.output_format))).sort((a, b) => {

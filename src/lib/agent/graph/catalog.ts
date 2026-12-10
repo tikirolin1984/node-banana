@@ -115,6 +115,7 @@ const IMAGE_MODEL_NOTES: Record<ModelType, string> = {
   "nano-banana": "Gemini 2.5 Flash Image: fast; no resolution setting.",
   "nano-banana-2": "Gemini 3.1 Flash Image: efficient, 512-4K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), Google and image search.",
   "nano-banana-2.1": "Nano Banana 2.1: Nano Banana 2's successor, more realistic, follows prompts and renders text better; 1K-4K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), Google and image search.",
+  "nano-banana-3": "Nano Banana 3: Google's newest image model (Dec 2026); 1K-8K, extra aspect ratios (1:4, 1:8, 4:1, 8:1), transparent backgrounds, Google and image search.",
   "nano-banana-2-lite": "Gemini 3.1 Flash Lite Image: cheapest, 1K only.",
   "nano-banana-pro": "Gemini 3 Pro Image: highest quality, 1K-4K, Google Search grounding. The default when the user has not saved another; leave model unset to keep theirs.",
 };
@@ -141,6 +142,7 @@ export const IMAGE_MODEL_ALIASES: Record<string, ModelType> = {
   "gemini-3-pro-image": "nano-banana-pro",
   "gemini-3.1-flash-image-preview": "nano-banana-2",
   "gemini-nano-banana-2.1": "nano-banana-2.1",
+  "gemini-nano-banana-3": "nano-banana-3",
   "nano-banana-2-flash": "nano-banana-2",
   "nano-banana-lite": "nano-banana-2-lite",
 };
